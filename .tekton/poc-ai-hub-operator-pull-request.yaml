@@ -21,7 +21,7 @@ spec:
     - name: revision
       value: '{{revision}}'
     - name: output-image
-      value: quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator:poc-pr-{{revision}}
+      value: quay.io/ajaganat/boring-builds-poc-ai-hub-operator:poc-pr-{{revision}}
     - name: dockerfile
       value: Dockerfile
     - name: path-context
