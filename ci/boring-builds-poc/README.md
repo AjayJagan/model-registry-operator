@@ -8,17 +8,18 @@ the operator image without provisioning a test cluster.
 ## Repository inputs
 
 - `.tekton/` contains the branch-scoped operator builds. [component.yaml](component.yaml)
-  selects `quay.io/ajaganat/boring-builds-poc-ai-hub-operator`. Link a Quay
-  push credential for that repository to `build-pipeline-poc-ai-hub-operator`.
+  requests a Konflux-managed private image repository. Before the first push
+  build, confirm the Component's repository matches the operator build output
+  repository in `.tekton/`.
 - Build the two PoC operands from `AjayJagan/model-registry:boring-builds-poc`.
-  Use `quay.io/ajaganat/boring-builds-poc-model-registry` for the root
-  Dockerfile and `quay.io/ajaganat/boring-builds-poc-model-registry-async-upload`
+  Use `quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry` for the root
+  Dockerfile and `quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry-async-upload`
   for the `jobs/async-upload` build context.
 - [release-nudge.yaml](../../release-nudge.yaml) uses JSON syntax, which is valid
   YAML and lets the runner validate it with jq. Before running L3 or enabling
-  nudges, replace both null operand values with the full digest pullspecs
-  from the sandbox push builds. PostgreSQL, the proxy, and catalog data are
-  pinned install dependencies.
+  nudges, append the actual `@sha256:…` digests from the operand push builds.
+  Check that each repository matches its build's `IMAGE_URL`. PostgreSQL, the
+  proxy, and catalog data are pinned install dependencies.
 - After confirming the tenant's legacy nudging path, direct each PoC operand
   Component's `spec.build-nudges-ref` to `poc-ai-hub-operator`. Limit Renovate
   file matching to `^release-nudge\.yaml$` and check that the bot targets the
@@ -35,7 +36,7 @@ Register [its.yaml](its.yaml) after supplying these parameters under
   for example
   `{"latest":{"release":{"channel":"stable","version":"4.22","architecture":"multi"}}}`.
 - `image-pull-secret` refers to a dockerconfigjson Secret with a pull-only
-  credential for the three `quay.io/ajaganat` build repositories. The default name is
+  credential for the three managed PoC image repositories. The default name is
   `boring-builds-poc-image-pull`.
 - The integration runner must be able to provision and reclaim HCP clusters
   using the chosen profile. The pipeline uses the kubeconfig Secret returned

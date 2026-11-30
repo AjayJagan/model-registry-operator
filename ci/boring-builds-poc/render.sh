@@ -25,14 +25,14 @@ jq -er --arg pattern "$digest_pattern" '
   | if keys != ($expected | sort) then
       error("release-nudge.yaml must contain the six expected image keys")
     elif any(.[]; type != "string") then
-      error("Seed the Model Registry and async-upload pins from the sandbox push builds before running L3")
+      error("release-nudge.yaml image values must be strings")
     elif any(.[]; test($pattern) | not) then
-      error("All images in release-nudge.yaml must be pinned by digest")
+      error("Seed the PoC operand pins with @sha256 digests from their push builds before running L3")
     elif (.RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE |
-          startswith("quay.io/ajaganat/boring-builds-poc-model-registry@") | not)
+          startswith("quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry@") | not)
       or (.RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE |
-          startswith("quay.io/ajaganat/boring-builds-poc-model-registry-async-upload@") | not) then
-      error("The two PoC operand pins must point to their own ajaganat Quay repositories")
+          startswith("quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry-async-upload@") | not) then
+      error("The two PoC operand pins must point to their managed PoC image repositories")
     else
       to_entries[] | "\(.key)=\(.value)"
     end

@@ -70,7 +70,7 @@ spec:
                 revision=$(jq -er '.source.git.revision | select(test("^[0-9a-f]{40}$"))' <<< "$component")
                 image=$(jq -er '.containerImage' <<< "$component")
                 [[ $image =~ $digest_pattern ]]
-                [[ $image == quay.io/ajaganat/boring-builds-poc-ai-hub-operator@* ]]
+                [[ $image == quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@* ]]
                 printf '%s' "$revision" > "$(results.source-revision.path)"
                 printf '%s' "$image" > "$(results.operator-image.path)"
                 printf 'Source revision %s\nOperator image %s\n' "$revision" "$image"
