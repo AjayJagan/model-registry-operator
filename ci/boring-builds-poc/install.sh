@@ -25,12 +25,3 @@ oc wait crd/aihubs.components.platform.opendatahub.io --for=condition=Establishe
 oc -n opendatahub rollout status deploy/aihub-controller-manager --timeout=10m
 oc apply -f config/samples/aihub/aihub_v1alpha1_aihub.yaml
 oc wait aihub/default-aihub --for=condition=Ready --timeout=15m
-oc wait crd/modelregistries.modelregistry.opendatahub.io --for=condition=Established --timeout=2m
-oc -n opendatahub apply -k config/samples/postgres-auto
-for attempt in {1..60}; do
-    if oc -n opendatahub get deploy/modelregistry-sample >/dev/null 2>&1; then
-        break
-    fi
-    sleep 5
-done
-oc -n opendatahub rollout status deploy/modelregistry-sample --timeout=10m

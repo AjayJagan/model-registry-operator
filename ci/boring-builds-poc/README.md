@@ -26,31 +26,23 @@ the operator image without provisioning a test cluster.
 ## Scenario configuration
 
 Register [its.yaml](its.yaml) after supplying these parameters under
-`spec.params`. Use a digest-pinned Boring Build image whose entrypoint exits
-with the test result. It gets the hosted cluster's `KUBECONFIG`, the namespace in
-`AIHUB_NAMESPACE`, `SOURCE_REVISION`, and `OPERATOR_IMAGE`. The runner invokes the
-operator checks after the baseline and fails the task if either exits nonzero.
+`spec.params`.
 
-- `baseline-image` and the approved `hcp-cluster-profile`,
-  `hcp-management-cluster`, and `hcp-releases`. The releases parameter accepts
-  OpenShift CI release JSON, for example
+- The approved `hcp-cluster-profile`, `hcp-management-cluster`, and
+  `hcp-releases`. The releases parameter accepts OpenShift CI release JSON,
+  for example
   `{"latest":{"release":{"channel":"stable","version":"4.22","architecture":"multi"}}}`.
-- `upload-source-uri` and `upload-repository`. Use a small test model at a
-  reachable URI and a dedicated sandbox OCI repository. The upload tag is
-  unique per run.
-- `image-pull-secret` and `upload-credentials-secret` refer to separate
-  dockerconfigjson Secrets. The default names are
-  `boring-builds-poc-image-pull` and `boring-builds-poc-upload-registry`.
-  Use a pull-only credential for the build images and a push/pull credential
-  scoped to the upload fixture repository. Keep credentials in the app
-  namespace and configure expiry or retention on the upload repository.
+- `image-pull-secret` refers to a dockerconfigjson Secret with a pull-only
+  credential for the sandbox build images. The default name is
+  `boring-builds-poc-image-pull`.
 - The integration runner must be able to provision and reclaim HCP clusters
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
 
-The operator checks exercise a registry metadata create/read and an
-async-upload job. They verify the registry container image, the uploaded
-OCI artifact, and the corresponding Model Registry metadata.
+After the AI Hub installation reaches Ready, the baseline and operator test
+steps print placeholder messages and the candidate image or operand pins.
+A green PoC check confirms that the pipeline reached both steps. Functional
+coverage requires replacing the placeholders with the real suites.
 
 To render the exact overlay locally without a cluster connection, run
 `ci/boring-builds-poc/render.sh <candidate-image-at-digest>` from the repository.

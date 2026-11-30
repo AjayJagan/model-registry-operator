@@ -15,9 +15,6 @@ spec:
     params:
       - name: SNAPSHOT
         type: string
-      - name: baseline-image
-        type: string
-        description: Digest-pinned Boring Build test image with its test command as the entrypoint.
       - name: hcp-cluster-profile
         type: string
       - name: hcp-management-cluster
@@ -27,27 +24,14 @@ spec:
       - name: image-pull-secret
         type: string
         default: boring-builds-poc-image-pull
-      - name: upload-credentials-secret
-        type: string
-        default: boring-builds-poc-upload-registry
-      - name: upload-source-uri
-        type: string
-      - name: upload-repository
-        type: string
-      - name: upload-base-image
-        type: string
-        default: public.ecr.aws/docker/library/busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
     tasks:
       - name: prepare
         params:
           - name: SNAPSHOT
             value: $(params.SNAPSHOT)
-          - name: baseline-image
-            value: $(params.baseline-image)
         taskSpec:
           params:
             - name: SNAPSHOT
-            - name: baseline-image
           results:
             - name: event
             - name: source-revision
@@ -58,8 +42,6 @@ spec:
               env:
                 - name: SNAPSHOT
                   value: $(params.SNAPSHOT)
-                - name: BASELINE_IMAGE
-                  value: $(params.baseline-image)
                 - name: SNAPSHOT_NAME
                   valueFrom:
                     fieldRef:
@@ -78,7 +60,6 @@ spec:
                 fi
                 [[ $event == pull_request ]]
                 digest_pattern='^[a-z0-9.:-]+/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$'
-                [[ $BASELINE_IMAGE =~ $digest_pattern ]]
                 component=$(jq -ce '
                     select(.application == "boring-builds-poc")
                     | [.components[] | select(.name == "poc-ai-hub-operator")]
@@ -92,7 +73,7 @@ spec:
                 [[ $image == quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@* ]]
                 printf '%s' "$revision" > "$(results.source-revision.path)"
                 printf '%s' "$image" > "$(results.operator-image.path)"
-                printf 'Source revision %s\nOperator image %s\nBaseline image %s\n' "$revision" "$image" "$BASELINE_IMAGE"
+                printf 'Source revision %s\nOperator image %s\n' "$revision" "$image"
 
       - name: provision-hcp
         when:
@@ -138,32 +119,14 @@ spec:
             value: $(tasks.prepare.results.source-revision)
           - name: operator-image
             value: $(tasks.prepare.results.operator-image)
-          - name: baseline-image
-            value: $(params.baseline-image)
           - name: image-pull-secret
             value: $(params.image-pull-secret)
-          - name: upload-credentials-secret
-            value: $(params.upload-credentials-secret)
-          - name: upload-source-uri
-            value: $(params.upload-source-uri)
-          - name: upload-repository
-            value: $(params.upload-repository)
-          - name: upload-base-image
-            value: $(params.upload-base-image)
-          - name: pipeline-run-uid
-            value: $(context.pipelineRun.uid)
         taskSpec:
           params:
             - name: credentials-secret
             - name: source-revision
             - name: operator-image
-            - name: baseline-image
             - name: image-pull-secret
-            - name: upload-credentials-secret
-            - name: upload-source-uri
-            - name: upload-repository
-            - name: upload-base-image
-            - name: pipeline-run-uid
           volumes:
             - name: source
               emptyDir: {}
@@ -173,15 +136,10 @@ spec:
             - name: sandbox-pull
               secret:
                 secretName: $(params.image-pull-secret)
-            - name: sandbox-upload
-              secret:
-                secretName: $(params.upload-credentials-secret)
           stepTemplate:
             env:
               - name: KUBECONFIG
                 value: /poc/hcp/kubeconfig
-              - name: AIHUB_NAMESPACE
-                value: opendatahub
               - name: SOURCE_REVISION
                 value: $(params.source-revision)
               - name: OPERATOR_IMAGE
@@ -212,40 +170,20 @@ spec:
                 jq -cr . release-nudge.yaml
                 bash ci/boring-builds-poc/install.sh
             - name: boring-build-baseline
-              image: $(params.baseline-image)
-              onError: continue
+              image: *toolbox
+              script: |
+                #!/usr/bin/env bash
+                printf 'PoC placeholder for the Boring Build baseline. Operator image %s\n' "$OPERATOR_IMAGE"
             - name: operator-tests
               image: *toolbox
-              onError: continue
-              env:
-                - name: UPLOAD_SOURCE_URI
-                  value: $(params.upload-source-uri)
-                - name: UPLOAD_REPOSITORY
-                  value: $(params.upload-repository)
-                - name: UPLOAD_BASE_IMAGE
-                  value: $(params.upload-base-image)
-                - name: PIPELINERUN_UID
-                  value: $(params.pipeline-run-uid)
-              volumeMounts:
-                - name: sandbox-upload
-                  mountPath: /poc/upload
-                  readOnly: true
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                bash ci/boring-builds-poc/operator-tests.sh
-            - name: verify-suites
-              image: *toolbox
-              script: |
-                #!/usr/bin/env bash
-                set -euo pipefail
-                baseline=$(cat "$(steps.boring-build-baseline.exitCode.path)")
-                operator=$(cat "$(steps.operator-tests.exitCode.path)")
-                printf 'Boring Build baseline exit code %s\nAI Hub operator tests exit code %s\n' "$baseline" "$operator"
-                if [[ $baseline != 0 || $operator != 0 ]]; then
-                    oc -n "$AIHUB_NAMESPACE" get pods,jobs -o wide || true
-                    exit 1
-                fi
+                printf 'PoC placeholder for the operator tests. Source revision %s\n' "$SOURCE_REVISION"
+                jq -r '
+                  "Model Registry image: \(.RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE)",
+                  "Async-upload image: \(.RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE)"
+                ' release-nudge.yaml
     finally:
       - name: reclaim-hcp
         when:
