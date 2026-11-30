@@ -1,0 +1,21 @@
+apiVersion: appstudio.redhat.com/v1beta2
+kind: IntegrationTestScenario
+metadata:
+  name: boring-builds-poc-ai-hub-l3
+  namespace: open-data-hub-tenant
+  labels:
+    test.appstudio.openshift.io/optional: "false"
+spec:
+  application: boring-builds-poc
+  contexts:
+    - name: component_poc-ai-hub-operator
+  resolverRef:
+    resolver: git
+    resourceKind: pipelinerun
+    params:
+      - name: url
+        value: https://github.com/AjayJagan/model-registry-operator
+      - name: revision
+        value: boring-builds-poc
+      - name: pathInRepo
+        value: ci/boring-builds-poc/l3-pipelinerun.yaml

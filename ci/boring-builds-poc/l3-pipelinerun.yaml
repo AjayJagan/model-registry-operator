@@ -1,0 +1,285 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: boring-builds-poc-ai-hub-l3-
+  labels:
+    pipelines.appstudio.openshift.io/type: test
+spec:
+  timeouts:
+    pipeline: 4h
+    tasks: 3h45m
+    finally: 10m
+  taskRunTemplate:
+    serviceAccountName: konflux-integration-runner
+  pipelineSpec:
+    params:
+      - name: SNAPSHOT
+        type: string
+      - name: baseline-image
+        type: string
+        description: Digest-pinned Boring Build test image with its test command as the entrypoint.
+      - name: hcp-cluster-profile
+        type: string
+      - name: hcp-management-cluster
+        type: string
+      - name: hcp-releases
+        type: string
+      - name: image-pull-secret
+        type: string
+        default: boring-builds-poc-image-pull
+      - name: upload-credentials-secret
+        type: string
+        default: boring-builds-poc-upload-registry
+      - name: upload-source-uri
+        type: string
+      - name: upload-repository
+        type: string
+      - name: upload-base-image
+        type: string
+        default: public.ecr.aws/docker/library/busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+    tasks:
+      - name: prepare
+        params:
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+          - name: baseline-image
+            value: $(params.baseline-image)
+        taskSpec:
+          params:
+            - name: SNAPSHOT
+            - name: baseline-image
+          results:
+            - name: event
+            - name: source-revision
+            - name: operator-image
+          steps:
+            - name: validate-snapshot
+              image: &toolbox quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+              env:
+                - name: SNAPSHOT
+                  value: $(params.SNAPSHOT)
+                - name: BASELINE_IMAGE
+                  value: $(params.baseline-image)
+                - name: SNAPSHOT_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['appstudio.openshift.io/snapshot']
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                event=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json |
+                    jq -er '.metadata.labels["pac.test.appstudio.openshift.io/event-type"]')
+                printf '%s' "$event" > "$(results.event.path)"
+                if [[ $event == push ]]; then
+                    echo "The L3 check provisions a cluster for PR builds."
+                    : > "$(results.source-revision.path)"
+                    : > "$(results.operator-image.path)"
+                    exit 0
+                fi
+                [[ $event == pull_request ]]
+                digest_pattern='^[a-z0-9.:-]+/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$'
+                [[ $BASELINE_IMAGE =~ $digest_pattern ]]
+                component=$(jq -ce '
+                    select(.application == "boring-builds-poc")
+                    | [.components[] | select(.name == "poc-ai-hub-operator")]
+                    | if length == 1 then .[0] else error("Expected one PoC operator") end
+                ' <<< "$SNAPSHOT")
+                source=$(jq -er '.source.git.url' <<< "$component")
+                [[ ${source%.git} == https://github.com/AjayJagan/model-registry-operator ]]
+                revision=$(jq -er '.source.git.revision | select(test("^[0-9a-f]{40}$"))' <<< "$component")
+                image=$(jq -er '.containerImage' <<< "$component")
+                [[ $image =~ $digest_pattern ]]
+                [[ $image == quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@* ]]
+                printf '%s' "$revision" > "$(results.source-revision.path)"
+                printf '%s' "$image" > "$(results.operator-image.path)"
+                printf 'Source revision %s\nOperator image %s\nBaseline image %s\n' "$revision" "$image" "$BASELINE_IMAGE"
+
+      - name: provision-hcp
+        when:
+          - input: $(tasks.prepare.results.event)
+            operator: in
+            values: [pull_request]
+        timeout: 2h15m
+        taskRef:
+          resolver: git
+          params:
+            - name: url
+              value: https://github.com/openshift/konflux-tasks
+            - name: revision
+              value: 9751a2028f2b3b88e4204d5c42de8eda4ebb466f
+            - name: pathInRepo
+              value: tasks/provision-ephemeral-cluster/0.1/provision-ephemeral-cluster.yaml
+        params:
+          - name: ownerName
+            value: $(context.pipelineRun.name)
+          - name: ownerUid
+            value: $(context.pipelineRun.uid)
+          - name: workflow
+            value: hypershift-hostedcluster-workflow
+          - name: clusterProfile
+            value: $(params.hcp-cluster-profile)
+          - name: releases
+            value: $(params.hcp-releases)
+          - name: timeout
+            value: 2h
+          - name: env
+            value: >-
+              {"HOSTED_MANAGEMENT_CLUSTER":"$(params.hcp-management-cluster)","COMPUTE_NODE_TYPE":"m5.2xlarge","HYPERSHIFT_NODE_COUNT":"3"}
+
+      - name: test-on-hcp
+        when:
+          - input: $(tasks.prepare.results.event)
+            operator: in
+            values: [pull_request]
+        params:
+          - name: credentials-secret
+            value: $(tasks.provision-hcp.results.secretRef)
+          - name: source-revision
+            value: $(tasks.prepare.results.source-revision)
+          - name: operator-image
+            value: $(tasks.prepare.results.operator-image)
+          - name: baseline-image
+            value: $(params.baseline-image)
+          - name: image-pull-secret
+            value: $(params.image-pull-secret)
+          - name: upload-credentials-secret
+            value: $(params.upload-credentials-secret)
+          - name: upload-source-uri
+            value: $(params.upload-source-uri)
+          - name: upload-repository
+            value: $(params.upload-repository)
+          - name: upload-base-image
+            value: $(params.upload-base-image)
+          - name: pipeline-run-uid
+            value: $(context.pipelineRun.uid)
+        taskSpec:
+          params:
+            - name: credentials-secret
+            - name: source-revision
+            - name: operator-image
+            - name: baseline-image
+            - name: image-pull-secret
+            - name: upload-credentials-secret
+            - name: upload-source-uri
+            - name: upload-repository
+            - name: upload-base-image
+            - name: pipeline-run-uid
+          volumes:
+            - name: source
+              emptyDir: {}
+            - name: hcp-credentials
+              secret:
+                secretName: $(params.credentials-secret)
+            - name: sandbox-pull
+              secret:
+                secretName: $(params.image-pull-secret)
+            - name: sandbox-upload
+              secret:
+                secretName: $(params.upload-credentials-secret)
+          stepTemplate:
+            env:
+              - name: KUBECONFIG
+                value: /poc/hcp/kubeconfig
+              - name: AIHUB_NAMESPACE
+                value: opendatahub
+              - name: SOURCE_REVISION
+                value: $(params.source-revision)
+              - name: OPERATOR_IMAGE
+                value: $(params.operator-image)
+            volumeMounts:
+              - name: hcp-credentials
+                mountPath: /poc/hcp
+                readOnly: true
+              - name: source
+                mountPath: /poc/source
+            workingDir: /poc/source
+          steps:
+            - name: install
+              image: *toolbox
+              volumeMounts:
+                - name: sandbox-pull
+                  mountPath: /poc/pull
+                  readOnly: true
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                test -s "$KUBECONFIG"
+                git init -q .
+                git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator.git "$SOURCE_REVISION"
+                git checkout -q --detach FETCH_HEAD
+                [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
+                oc version
+                jq -cr . release-nudge.yaml
+                bash ci/boring-builds-poc/install.sh
+            - name: boring-build-baseline
+              image: $(params.baseline-image)
+              onError: continue
+            - name: operator-tests
+              image: *toolbox
+              onError: continue
+              env:
+                - name: UPLOAD_SOURCE_URI
+                  value: $(params.upload-source-uri)
+                - name: UPLOAD_REPOSITORY
+                  value: $(params.upload-repository)
+                - name: UPLOAD_BASE_IMAGE
+                  value: $(params.upload-base-image)
+                - name: PIPELINERUN_UID
+                  value: $(params.pipeline-run-uid)
+              volumeMounts:
+                - name: sandbox-upload
+                  mountPath: /poc/upload
+                  readOnly: true
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                bash ci/boring-builds-poc/operator-tests.sh
+            - name: verify-suites
+              image: *toolbox
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                baseline=$(cat "$(steps.boring-build-baseline.exitCode.path)")
+                operator=$(cat "$(steps.operator-tests.exitCode.path)")
+                printf 'Boring Build baseline exit code %s\nAI Hub operator tests exit code %s\n' "$baseline" "$operator"
+                if [[ $baseline != 0 || $operator != 0 ]]; then
+                    oc -n "$AIHUB_NAMESPACE" get pods,jobs -o wide || true
+                    exit 1
+                fi
+    finally:
+      - name: reclaim-hcp
+        when:
+          - input: $(tasks.provision-hcp.status)
+            operator: in
+            values: [Succeeded]
+        params:
+          - name: claim
+            value: $(tasks.provision-hcp.results.testPlatformClusterClaimName)
+          - name: namespace
+            value: $(tasks.provision-hcp.results.testPlatformClusterClaimNamespace)
+          - name: owner-uid
+            value: $(context.pipelineRun.uid)
+        taskSpec:
+          params:
+            - name: claim
+            - name: namespace
+            - name: owner-uid
+          steps:
+            - name: delete-owned-claim
+              image: *toolbox
+              env:
+                - name: CLAIM
+                  value: $(params.claim)
+                - name: CLAIM_NAMESPACE
+                  value: $(params.namespace)
+                - name: OWNER_UID
+                  value: $(params.owner-uid)
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                [[ $CLAIM_NAMESPACE == open-data-hub-tenant && -n $CLAIM ]]
+                resource=testplatformclusters.ci.openshift.org
+                claim=$(oc -n "$CLAIM_NAMESPACE" get "$resource" "$CLAIM" --ignore-not-found -o json)
+                [[ -n $claim ]] || exit 0
+                jq -e --arg uid "$OWNER_UID" 'any(.metadata.ownerReferences[]?; .uid == $uid and .kind == "PipelineRun")' <<< "$claim" >/dev/null
+                oc -n "$CLAIM_NAMESPACE" delete "$resource" "$CLAIM" --ignore-not-found --wait=false

@@ -1,0 +1,19 @@
+apiVersion: appstudio.redhat.com/v1alpha1
+kind: Component
+metadata:
+  name: poc-ai-hub-operator
+  namespace: open-data-hub-tenant
+  annotations:
+    build.appstudio.openshift.io/request: configure-pac-no-mr
+    build.appstudio.openshift.io/pipeline: '{"name":"docker-build-oci-ta","bundle":"latest"}'
+    image.redhat.com/generate: '{"visibility":"private"}'
+    mintmaker.appstudio.redhat.com/disabled: "true"
+spec:
+  application: boring-builds-poc
+  componentName: poc-ai-hub-operator
+  source:
+    git:
+      url: https://github.com/AjayJagan/model-registry-operator
+      revision: boring-builds-poc
+      context: .
+      dockerfileUrl: Dockerfile
