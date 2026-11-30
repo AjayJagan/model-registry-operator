@@ -1,9 +1,9 @@
 # AI Hub L3 PoC
 
 This branch builds the candidate operator in the `boring-builds-poc` application
-in `open-data-hub-tenant`. The L3 scenario runs on operator PRs to
-`AjayJagan/model-registry-operator:boring-builds-poc`. Branch pushes bootstrap
-the operator image without provisioning a test cluster.
+in `open-data-hub-tenant`. The print-only L3 smoke scenario runs after
+operator PR builds targeting `AjayJagan/model-registry-operator:boring-builds-poc`.
+The two operand Components have push pipelines only.
 
 ## Repository inputs
 
@@ -26,10 +26,13 @@ the operator image without provisioning a test cluster.
   PoC branch and changes only the expected image. In this tenant, creating
   a namespace-wide `NudgeConfig` is a separate migration.
 
-## Scenario configuration
+## Integration test scenario
 
-Register [its.yaml](its.yaml) after supplying these parameters under
-`spec.params`.
+[its.yaml](its.yaml) resolves the [smoke PipelineRun](l3-smoke-pipelinerun.yaml).
+It prints the operator image and a placeholder message for each test suite.
+
+The [HCP PipelineRun](l3-pipelinerun.yaml) is the starting point for a future
+cluster-backed test. It needs these scenario parameters under `spec.params`.
 
 - The approved `hcp-cluster-profile`, `hcp-management-cluster`, and
   `hcp-releases`. The releases parameter accepts OpenShift CI release JSON,

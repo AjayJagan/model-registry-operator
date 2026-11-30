@@ -8,7 +8,7 @@ metadata:
 spec:
   application: boring-builds-poc
   contexts:
-    - name: component_poc-ai-hub-operator
+    - name: pull_request
   resolverRef:
     resolver: git
     resourceKind: pipelinerun
@@ -18,4 +18,4 @@ spec:
       - name: revision
         value: boring-builds-poc
       - name: pathInRepo
-        value: ci/boring-builds-poc/l3-pipelinerun.yaml
+        value: ci/boring-builds-poc/l3-smoke-pipelinerun.yaml

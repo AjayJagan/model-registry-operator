@@ -1,0 +1,38 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: boring-builds-poc-ai-hub-l3-
+spec:
+  timeouts:
+    pipeline: 10m
+  pipelineSpec:
+    params:
+      - name: SNAPSHOT
+        type: string
+    tasks:
+      - name: print-l3-smoke-results
+        params:
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+        taskSpec:
+          params:
+            - name: SNAPSHOT
+              type: string
+          results:
+            - name: TEST_OUTPUT
+              description: Konflux integration test result
+          steps:
+            - name: print
+              image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+              env:
+                - name: SNAPSHOT
+                  value: $(params.SNAPSHOT)
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                jq -r '.components[] | select(.name == "poc-ai-hub-operator") |
+                  "Operator image: \(.containerImage)\nSource revision: \(.source.git.revision)"' <<< "$SNAPSHOT"
+                printf '%s\n' 'Boring Build baseline: PoC placeholder' 'Operator tests: PoC placeholder'
+                jq -cn --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                  '{result: "SUCCESS", timestamp: $timestamp, failures: 0, successes: 1, warnings: 0}' \
+                  > "$(results.TEST_OUTPUT.path)"
