@@ -8,8 +8,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 : "${PLATFORM_TOOLS:?Set the path to the odh-platform-tools binary}"
 
-module_dir=$(mktemp -d)
-trap 'rm -rf "$module_dir"' EXIT
+module_dir=${1:?Supply a directory for the staged module}
+mkdir "$module_dir"
 bash ci/boring-builds-poc/render.sh "$OPERATOR_IMAGE" "$module_dir/aihub"
 cp ci/boring-builds-poc/module.yaml "$module_dir/module.yaml"
 jq -e --arg operator "$OPERATOR_IMAGE" '

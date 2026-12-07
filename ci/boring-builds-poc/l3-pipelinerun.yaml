@@ -146,6 +146,10 @@ spec:
                 value: "0.0.1"
               - name: KUBECONFIG
                 value: /poc/hcp/kubeconfig
+              - name: PLATFORM_TOOLS
+                value: /poc/source/.poc-bin/odh-platform-tools
+              - name: MODULE_DIR
+                value: /poc/source/.poc-module
               - name: SOURCE_REVISION
                 value: $(params.source-revision)
               - name: OPERATOR_IMAGE
@@ -156,8 +160,8 @@ spec:
             workingDir: /poc/source
           steps:
             - name: build-platform-tools
-              image: &go-toolset registry.access.redhat.com/ubi9/go-toolset:1.27
-              env: &go-cache
+              image: registry.access.redhat.com/ubi9/go-toolset:1.27
+              env:
                 - name: GOCACHE
                   value: /poc/source/.poc-go/cache
                 - name: GOMODCACHE
@@ -165,20 +169,27 @@ spec:
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                revision=06d50c6b604ccb479e76088b4d448e8d14c72afc
-                tools_source=$(mktemp -d)
-                trap 'rm -rf "$tools_source"' EXIT
-                git -C "$tools_source" init -q
-                git -C "$tools_source" fetch -q --depth=1 https://github.com/lburgazzoli/odh-platform-tools.git "$revision"
-                git -C "$tools_source" checkout -q --detach "$revision"
-                mkdir -p /poc/source/.poc-bin
-                cd "$tools_source"
-                CGO_ENABLED=0 GOMAXPROCS=2 GOWORK=off go build -p=1 -mod=readonly -o /poc/source/.poc-bin/odh-platform-tools ./cmd
+                go_sources=$(mktemp -d)
+                trap 'rm -rf "$go_sources"' EXIT
+                checkout() {
+                  local directory=$1 repository=$2 revision=$3
+                  git init -q "$directory"
+                  git -C "$directory" fetch -q --depth=1 "$repository" "$revision"
+                  git -C "$directory" checkout -q --detach FETCH_HEAD
+                  [[ $(git -C "$directory" rev-parse HEAD) == "$revision" ]]
+                }
+                checkout "$go_sources/odh-platform-tools" \
+                  https://github.com/lburgazzoli/odh-platform-tools.git \
+                  5a10ef99e0ed6d0b8cf206972546cbf6ff3f69c0
+                # The tools PR's go.mod uses a sibling utilities checkout.
+                checkout "$go_sources/odh-platform-utilities" \
+                  https://github.com/opendatahub-io/odh-platform-utilities.git \
+                  e3dbeec54938674a76917acbaf4d28bb2f4467ff
+                mkdir -p "$(dirname "$PLATFORM_TOOLS")"
+                cd "$go_sources/odh-platform-tools"
+                CGO_ENABLED=0 GOMAXPROCS=2 GOWORK=off go build -p=1 -mod=readonly -o "$PLATFORM_TOOLS" ./cmd
             - name: install
               image: *toolbox
-              env:
-                - name: PLATFORM_TOOLS
-                  value: /poc/source/.poc-bin/odh-platform-tools
               volumeMounts:
                 - &hcp-mount
                   name: hcp-credentials
@@ -197,16 +208,18 @@ spec:
                 [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
                 oc version
                 jq -cr . release-nudge.yaml
-                bash ci/boring-builds-poc/install.sh
+                bash ci/boring-builds-poc/install.sh "$MODULE_DIR"
             - name: module-baseline
-              image: *go-toolset
-              env: *go-cache
+              image: *toolbox
               volumeMounts:
                 - *hcp-mount
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                bash ci/boring-builds-poc/baseline.sh
+                "$PLATFORM_TOOLS" module test --kubeconfig "$KUBECONFIG" \
+                  --config "$MODULE_DIR/module.yaml" --namespace opendatahub \
+                  --related-images-file "$MODULE_DIR/related-images.yaml" \
+                  --expected-platform-version "$PLATFORM_VERSION"
             - name: operator-tests
               image: *toolbox
               script: |

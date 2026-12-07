@@ -44,18 +44,17 @@ The [HCP PipelineRun](l3-pipelinerun.yaml) runs the shared baseline on a provisi
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
 
-The HCP run builds `odh-platform-tools` at commit
-`06d50c6b604ccb479e76088b4d448e8d14c72afc`. It stages the PR overlay with the
-candidate operator digest and operand pins, then lints and deploys
-[module.yaml](module.yaml) with the CLI. The installer applies the module
-instance after the controller rolls out.
-
-After installation, the HCP run executes the shared module TCK from
+The HCP run builds [`odh-platform-tools` PR #1](https://github.com/lburgazzoli/odh-platform-tools/pull/1)
+at commit `5a10ef99e0ed6d0b8cf206972546cbf6ff3f69c0` alongside
 `odh-platform-utilities` at commit `e3dbeec54938674a76917acbaf4d28bb2f4467ff`.
-The standalone install supplies a synthetic platform version and the applications
-namespace, which the platform orchestrator normally supplies. The TCK checks
-deployment fidelity and AI Hub status, including the expected operator image and
-operand pins. The module-specific test step is still a placeholder.
+The installer stages the PR overlay, candidate operator digest, and operand
+pins, then lints and deploys [module.yaml](module.yaml) with the CLI. It
+applies the module instance after the controller rolls out.
+
+`odh-platform-tools module test` runs the shared TCK against the existing
+instance using the same module definition and image inputs. It checks the
+deployment, ownership, and module status without enabling mutation probes.
+The module-specific test step is still a placeholder.
 
 To render the exact overlay locally without a cluster connection, run
 `ci/boring-builds-poc/render.sh <candidate-image-at-digest>` from the repository.
