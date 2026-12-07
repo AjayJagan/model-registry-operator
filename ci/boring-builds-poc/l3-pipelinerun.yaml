@@ -21,9 +21,6 @@ spec:
         type: string
       - name: hcp-releases
         type: string
-      - name: image-pull-secret
-        type: string
-        default: boring-builds-poc-image-pull
     tasks:
       - name: prepare
         params:
@@ -119,14 +116,11 @@ spec:
             value: $(tasks.prepare.results.source-revision)
           - name: operator-image
             value: $(tasks.prepare.results.operator-image)
-          - name: image-pull-secret
-            value: $(params.image-pull-secret)
         taskSpec:
           params:
             - name: credentials-secret
             - name: source-revision
             - name: operator-image
-            - name: image-pull-secret
           volumes:
             - name: source
               emptyDir: {}
@@ -134,10 +128,27 @@ spec:
               secret:
                 secretName: $(params.credentials-secret)
             - name: sandbox-pull
-              secret:
-                secretName: $(params.image-pull-secret)
+              projected:
+                sources:
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-ai-hub-operator-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: operator.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-model-registry-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: model-registry.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-model-registry-async-upload-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: async-upload.json
           stepTemplate:
             env:
+              - name: PLATFORM_VERSION
+                value: "0.0.1"
               - name: KUBECONFIG
                 value: /poc/hcp/kubeconfig
               - name: SOURCE_REVISION
@@ -169,11 +180,17 @@ spec:
                 oc version
                 jq -cr . release-nudge.yaml
                 bash ci/boring-builds-poc/install.sh
-            - name: boring-build-baseline
-              image: *toolbox
+            - name: module-baseline
+              image: registry.access.redhat.com/ubi9/go-toolset:1.27
+              env:
+                - name: GOCACHE
+                  value: /poc/source/.baseline-go/cache
+                - name: GOMODCACHE
+                  value: /poc/source/.baseline-go/modules
               script: |
                 #!/usr/bin/env bash
-                printf 'PoC placeholder for the Boring Build baseline. Operator image %s\n' "$OPERATOR_IMAGE"
+                set -euo pipefail
+                bash ci/boring-builds-poc/baseline.sh
             - name: operator-tests
               image: *toolbox
               script: |

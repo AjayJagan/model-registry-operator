@@ -31,24 +31,24 @@ The two operand Components have push pipelines only.
 [its.yaml](its.yaml) resolves the [smoke PipelineRun](l3-smoke-pipelinerun.yaml).
 It prints the operator image and a placeholder message for each test suite.
 
-The [HCP PipelineRun](l3-pipelinerun.yaml) is the starting point for a future
-cluster-backed test. It needs these scenario parameters under `spec.params`.
+The [HCP PipelineRun](l3-pipelinerun.yaml) runs the shared baseline on a provisioned cluster. It needs these scenario parameters under `spec.params`.
 
 - The approved `hcp-cluster-profile`, `hcp-management-cluster`, and
   `hcp-releases`. The releases parameter accepts OpenShift CI release JSON,
   for example
   `{"latest":{"release":{"channel":"stable","version":"4.22","architecture":"multi"}}}`.
-- `image-pull-secret` refers to a dockerconfigjson Secret with a pull-only
-  credential for the three managed PoC image repositories. The default name is
-  `boring-builds-poc-image-pull`.
+- The install step uses the three pull-only Secrets generated for the managed
+  PoC image repositories.
 - The integration runner must be able to provision and reclaim HCP clusters
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
 
-After the AI Hub installation reaches Ready, the baseline and operator test
-steps print placeholder messages and the candidate image or operand pins.
-A green PoC check confirms that the pipeline reached both steps. Functional
-coverage requires replacing the placeholders with the real suites.
+After installation, the HCP run executes the shared module TCK from
+`odh-platform-utilities` at commit `e3dbeec54938674a76917acbaf4d28bb2f4467ff`.
+The standalone install supplies a synthetic platform version and the applications
+namespace, which the platform orchestrator normally supplies. The TCK checks
+deployment fidelity and AI Hub status, including the expected operator image and
+operand pins. The module-specific test step is still a placeholder.
 
 To render the exact overlay locally without a cluster connection, run
 `ci/boring-builds-poc/render.sh <candidate-image-at-digest>` from the repository.
