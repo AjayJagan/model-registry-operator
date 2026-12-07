@@ -37,8 +37,9 @@ The [HCP PipelineRun](l3-pipelinerun.yaml) runs the shared baseline on a provisi
   `hcp-releases`. The releases parameter accepts OpenShift CI release JSON,
   for example
   `{"latest":{"release":{"channel":"stable","version":"4.22","architecture":"multi"}}}`.
-- The install step uses the three pull-only Secrets generated for the managed
-  PoC image repositories.
+- The install step uses the existing pull-only credentials for the PoC
+  operator and Model Registry service on their HCP Deployments. The TCK
+  verifies the async-upload image pin without launching the job.
 - The integration runner must be able to provision and reclaim HCP clusters
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.

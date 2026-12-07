@@ -140,11 +140,6 @@ spec:
                       items:
                         - key: .dockerconfigjson
                           path: model-registry.json
-                  - secret:
-                      name: imagerepository-for-boring-builds-poc-poc-model-registry-async-upload-image-pull
-                      items:
-                        - key: .dockerconfigjson
-                          path: async-upload.json
           stepTemplate:
             env:
               - name: PLATFORM_VERSION
