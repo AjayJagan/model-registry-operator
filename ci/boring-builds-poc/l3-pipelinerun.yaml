@@ -173,7 +173,7 @@ spec:
                 git -C "$tools_source" checkout -q --detach "$revision"
                 mkdir -p /poc/source/.poc-bin
                 cd "$tools_source"
-                CGO_ENABLED=0 GOWORK=off go build -mod=readonly -o /poc/source/.poc-bin/odh-platform-tools ./cmd
+                CGO_ENABLED=0 GOMAXPROCS=2 GOWORK=off go build -p=1 -mod=readonly -o /poc/source/.poc-bin/odh-platform-tools ./cmd
             - name: install
               image: *toolbox
               env:
