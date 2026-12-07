@@ -4,24 +4,65 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${KUBECONFIG:?Set the provisioned HCP cluster kubeconfig}"
 : "${OPERATOR_IMAGE:?Set the candidate operator pullspec}"
+: "${PLATFORM_VERSION:?Set the standalone platform fixture version}"
 
-rendered=$(mktemp)
-trap 'rm -f "$rendered"' EXIT
-bash ci/boring-builds-poc/render.sh "$OPERATOR_IMAGE" > "$rendered"
+: "${PLATFORM_TOOLS:?Set the path to the odh-platform-tools binary}"
 
-# Carry only the sandbox pull credentials over to the ephemeral cluster.
-if [[ -r /poc/pull/.dockerconfigjson ]]; then
-    auth_dir=$(mktemp -d)
-    trap 'rm -rf "$auth_dir"; rm -f "$rendered"' EXIT
-    oc -n openshift-config get secret pull-secret -o json |
-        jq -er '.data[".dockerconfigjson"] | @base64d' > "$auth_dir/current.json"
-    jq -se '.[0] * .[1]' "$auth_dir/current.json" /poc/pull/.dockerconfigjson > "$auth_dir/.dockerconfigjson"
-    oc -n openshift-config set data secret/pull-secret --from-file="$auth_dir/.dockerconfigjson" >/dev/null
-fi
+module_dir=${1:?Supply a directory for the staged module}
+mkdir "$module_dir"
+bash ci/boring-builds-poc/render.sh "$OPERATOR_IMAGE" "$module_dir/aihub"
+cp ci/boring-builds-poc/module.yaml "$module_dir/module.yaml"
+jq -e --arg operator "$OPERATOR_IMAGE" '
+  . + {RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE: $operator}
+  | {relatedImages: (to_entries | map({name: .key, value: .value}))}
+' release-nudge.yaml > "$module_dir/related-images.yaml"
+
+"$PLATFORM_TOOLS" module lint --config "$module_dir/module.yaml"
 
 oc create namespace opendatahub --dry-run=client -o yaml | oc apply -f -
-oc apply -f "$rendered"
+
+create_pull_secret() {
+    local name=$1 repo=$2 config=$3
+    jq -e --arg repo "$repo" '
+      .auths[$repo] as $entry | select($entry != null) | {auths:{($repo):$entry}}
+    ' "$config" |
+        oc -n opendatahub create secret generic "$name" \
+            --type=kubernetes.io/dockerconfigjson \
+            --from-file=.dockerconfigjson=/dev/stdin --dry-run=client -o yaml |
+        oc -n opendatahub apply --server-side -f -
+}
+
+if [[ -d /poc/pull ]]; then
+    poc_registry=quay.io/redhat-user-workloads/open-data-hub-tenant
+    create_pull_secret boring-builds-poc-operator-pull "$poc_registry/poc-ai-hub-operator" /poc/pull/operator.json
+    create_pull_secret boring-builds-poc-registry-pull "$poc_registry/poc-model-registry" /poc/pull/model-registry.json
+fi
+
+"$PLATFORM_TOOLS" module deploy --kubeconfig "$KUBECONFIG" \
+    --config "$module_dir/module.yaml" --namespace opendatahub \
+    --platform-version "$PLATFORM_VERSION" --related-images-file "$module_dir/related-images.yaml"
+
+if [[ -d /poc/pull ]]; then
+    oc -n opendatahub patch deployment aihub-controller-manager --type=strategic \
+        -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"boring-builds-poc-operator-pull"}]}}}}'
+fi
 oc wait crd/aihubs.components.platform.opendatahub.io --for=condition=Established --timeout=2m
 oc -n opendatahub rollout status deploy/aihub-controller-manager --timeout=10m
 oc apply -f config/samples/aihub/aihub_v1alpha1_aihub.yaml
+if [[ -d /poc/pull ]]; then
+    deadline=$((SECONDS + 300))
+    while :; do
+        catalog=$(oc -n opendatahub get deployment/model-catalog --ignore-not-found -o name)
+        if [[ -n $catalog ]]; then
+            break
+        fi
+        if (( SECONDS >= deadline )); then
+            echo "Timed out waiting for the model-catalog Deployment" >&2
+            exit 1
+        fi
+        sleep 5
+    done
+    oc -n opendatahub patch deployment model-catalog --type=strategic \
+        -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"boring-builds-poc-operator-pull"},{"name":"boring-builds-poc-registry-pull"}]}}}}'
+fi
 oc wait aihub/default-aihub --for=condition=Ready --timeout=15m

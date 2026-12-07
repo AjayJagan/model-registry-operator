@@ -21,9 +21,6 @@ spec:
         type: string
       - name: hcp-releases
         type: string
-      - name: image-pull-secret
-        type: string
-        default: boring-builds-poc-image-pull
     tasks:
       - name: prepare
         params:
@@ -119,14 +116,11 @@ spec:
             value: $(tasks.prepare.results.source-revision)
           - name: operator-image
             value: $(tasks.prepare.results.operator-image)
-          - name: image-pull-secret
-            value: $(params.image-pull-secret)
         taskSpec:
           params:
             - name: credentials-secret
             - name: source-revision
             - name: operator-image
-            - name: image-pull-secret
           volumes:
             - name: source
               emptyDir: {}
@@ -134,27 +128,73 @@ spec:
               secret:
                 secretName: $(params.credentials-secret)
             - name: sandbox-pull
-              secret:
-                secretName: $(params.image-pull-secret)
+              projected:
+                sources:
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-ai-hub-operator-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: operator.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-model-registry-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: model-registry.json
           stepTemplate:
             env:
+              - name: PLATFORM_VERSION
+                value: "0.0.1"
               - name: KUBECONFIG
                 value: /poc/hcp/kubeconfig
+              - name: PLATFORM_TOOLS
+                value: /poc/source/.poc-bin/odh-platform-tools
+              - name: MODULE_DIR
+                value: /poc/source/.poc-module
               - name: SOURCE_REVISION
                 value: $(params.source-revision)
               - name: OPERATOR_IMAGE
                 value: $(params.operator-image)
             volumeMounts:
-              - name: hcp-credentials
-                mountPath: /poc/hcp
-                readOnly: true
               - name: source
                 mountPath: /poc/source
             workingDir: /poc/source
           steps:
+            - name: build-platform-tools
+              image: registry.access.redhat.com/ubi9/go-toolset:1.27
+              env:
+                - name: GOCACHE
+                  value: /poc/source/.poc-go/cache
+                - name: GOMODCACHE
+                  value: /poc/source/.poc-go/modules
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                go_sources=$(mktemp -d)
+                trap 'rm -rf "$go_sources"' EXIT
+                checkout() {
+                  local directory=$1 repository=$2 revision=$3
+                  git init -q "$directory"
+                  git -C "$directory" fetch -q --depth=1 "$repository" "$revision"
+                  git -C "$directory" checkout -q --detach FETCH_HEAD
+                  [[ $(git -C "$directory" rev-parse HEAD) == "$revision" ]]
+                }
+                checkout "$go_sources/odh-platform-tools" \
+                  https://github.com/lburgazzoli/odh-platform-tools.git \
+                  5a10ef99e0ed6d0b8cf206972546cbf6ff3f69c0
+                # The tools PR's go.mod uses a sibling utilities checkout.
+                checkout "$go_sources/odh-platform-utilities" \
+                  https://github.com/opendatahub-io/odh-platform-utilities.git \
+                  e3dbeec54938674a76917acbaf4d28bb2f4467ff
+                mkdir -p "$(dirname "$PLATFORM_TOOLS")"
+                cd "$go_sources/odh-platform-tools"
+                CGO_ENABLED=0 GOMAXPROCS=2 GOWORK=off go build -p=1 -mod=readonly -o "$PLATFORM_TOOLS" ./cmd
             - name: install
               image: *toolbox
               volumeMounts:
+                - &hcp-mount
+                  name: hcp-credentials
+                  mountPath: /poc/hcp
+                  readOnly: true
                 - name: sandbox-pull
                   mountPath: /poc/pull
                   readOnly: true
@@ -168,12 +208,18 @@ spec:
                 [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
                 oc version
                 jq -cr . release-nudge.yaml
-                bash ci/boring-builds-poc/install.sh
-            - name: boring-build-baseline
+                bash ci/boring-builds-poc/install.sh "$MODULE_DIR"
+            - name: module-baseline
               image: *toolbox
+              volumeMounts:
+                - *hcp-mount
               script: |
                 #!/usr/bin/env bash
-                printf 'PoC placeholder for the Boring Build baseline. Operator image %s\n' "$OPERATOR_IMAGE"
+                set -euo pipefail
+                "$PLATFORM_TOOLS" module test --kubeconfig "$KUBECONFIG" \
+                  --config "$MODULE_DIR/module.yaml" --namespace opendatahub \
+                  --related-images-file "$MODULE_DIR/related-images.yaml" \
+                  --expected-platform-version "$PLATFORM_VERSION"
             - name: operator-tests
               image: *toolbox
               script: |

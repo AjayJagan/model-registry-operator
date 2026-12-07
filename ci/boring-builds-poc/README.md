@@ -31,24 +31,30 @@ The two operand Components have push pipelines only.
 [its.yaml](its.yaml) resolves the [smoke PipelineRun](l3-smoke-pipelinerun.yaml).
 It prints the operator image and a placeholder message for each test suite.
 
-The [HCP PipelineRun](l3-pipelinerun.yaml) is the starting point for a future
-cluster-backed test. It needs these scenario parameters under `spec.params`.
+The [HCP PipelineRun](l3-pipelinerun.yaml) runs the shared baseline on a provisioned cluster. It needs these scenario parameters under `spec.params`.
 
 - The approved `hcp-cluster-profile`, `hcp-management-cluster`, and
   `hcp-releases`. The releases parameter accepts OpenShift CI release JSON,
   for example
   `{"latest":{"release":{"channel":"stable","version":"4.22","architecture":"multi"}}}`.
-- `image-pull-secret` refers to a dockerconfigjson Secret with a pull-only
-  credential for the three managed PoC image repositories. The default name is
-  `boring-builds-poc-image-pull`.
+- The install step uses the existing pull-only credentials for the PoC
+  operator and Model Registry service on their HCP Deployments. The TCK
+  verifies the async-upload image pin without launching the job.
 - The integration runner must be able to provision and reclaim HCP clusters
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
 
-After the AI Hub installation reaches Ready, the baseline and operator test
-steps print placeholder messages and the candidate image or operand pins.
-A green PoC check confirms that the pipeline reached both steps. Functional
-coverage requires replacing the placeholders with the real suites.
+The HCP run builds [`odh-platform-tools` PR #1](https://github.com/lburgazzoli/odh-platform-tools/pull/1)
+at commit `5a10ef99e0ed6d0b8cf206972546cbf6ff3f69c0` alongside
+`odh-platform-utilities` at commit `e3dbeec54938674a76917acbaf4d28bb2f4467ff`.
+The installer stages the PR overlay, candidate operator digest, and operand
+pins, then lints and deploys [module.yaml](module.yaml) with the CLI. It
+applies the module instance after the controller rolls out.
+
+`odh-platform-tools module test` runs the shared TCK against the existing
+instance using the same module definition and image inputs. It checks the
+deployment, ownership, and module status without enabling mutation probes.
+The module-specific test step is still a placeholder.
 
 To render the exact overlay locally without a cluster connection, run
 `ci/boring-builds-poc/render.sh <candidate-image-at-digest>` from the repository.
