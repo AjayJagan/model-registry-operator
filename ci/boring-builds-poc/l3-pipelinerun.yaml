@@ -151,16 +151,39 @@ spec:
               - name: OPERATOR_IMAGE
                 value: $(params.operator-image)
             volumeMounts:
-              - name: hcp-credentials
-                mountPath: /poc/hcp
-                readOnly: true
               - name: source
                 mountPath: /poc/source
             workingDir: /poc/source
           steps:
+            - name: build-platform-tools
+              image: &go-toolset registry.access.redhat.com/ubi9/go-toolset:1.27
+              env: &go-cache
+                - name: GOCACHE
+                  value: /poc/source/.poc-go/cache
+                - name: GOMODCACHE
+                  value: /poc/source/.poc-go/modules
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                revision=06d50c6b604ccb479e76088b4d448e8d14c72afc
+                tools_source=$(mktemp -d)
+                trap 'rm -rf "$tools_source"' EXIT
+                git -C "$tools_source" init -q
+                git -C "$tools_source" fetch -q --depth=1 https://github.com/lburgazzoli/odh-platform-tools.git "$revision"
+                git -C "$tools_source" checkout -q --detach "$revision"
+                mkdir -p /poc/source/.poc-bin
+                cd "$tools_source"
+                CGO_ENABLED=0 GOWORK=off go build -mod=readonly -o /poc/source/.poc-bin/odh-platform-tools ./cmd
             - name: install
               image: *toolbox
+              env:
+                - name: PLATFORM_TOOLS
+                  value: /poc/source/.poc-bin/odh-platform-tools
               volumeMounts:
+                - &hcp-mount
+                  name: hcp-credentials
+                  mountPath: /poc/hcp
+                  readOnly: true
                 - name: sandbox-pull
                   mountPath: /poc/pull
                   readOnly: true
@@ -176,12 +199,10 @@ spec:
                 jq -cr . release-nudge.yaml
                 bash ci/boring-builds-poc/install.sh
             - name: module-baseline
-              image: registry.access.redhat.com/ubi9/go-toolset:1.27
-              env:
-                - name: GOCACHE
-                  value: /poc/source/.baseline-go/cache
-                - name: GOMODCACHE
-                  value: /poc/source/.baseline-go/modules
+              image: *go-toolset
+              env: *go-cache
+              volumeMounts:
+                - *hcp-mount
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail

@@ -44,6 +44,12 @@ The [HCP PipelineRun](l3-pipelinerun.yaml) runs the shared baseline on a provisi
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
 
+The HCP run builds `odh-platform-tools` at commit
+`06d50c6b604ccb479e76088b4d448e8d14c72afc`. It stages the PR overlay with the
+candidate operator digest and operand pins, then lints and deploys
+[module.yaml](module.yaml) with the CLI. The installer applies the module
+instance after the controller rolls out.
+
 After installation, the HCP run executes the shared module TCK from
 `odh-platform-utilities` at commit `e3dbeec54938674a76917acbaf4d28bb2f4467ff`.
 The standalone install supplies a synthetic platform version and the applications

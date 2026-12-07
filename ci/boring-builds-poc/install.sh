@@ -6,9 +6,18 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${OPERATOR_IMAGE:?Set the candidate operator pullspec}"
 : "${PLATFORM_VERSION:?Set the standalone platform fixture version}"
 
-rendered=$(mktemp)
-trap 'rm -f "$rendered"' EXIT
-bash ci/boring-builds-poc/render.sh "$OPERATOR_IMAGE" > "$rendered"
+: "${PLATFORM_TOOLS:?Set the path to the odh-platform-tools binary}"
+
+module_dir=$(mktemp -d)
+trap 'rm -rf "$module_dir"' EXIT
+bash ci/boring-builds-poc/render.sh "$OPERATOR_IMAGE" "$module_dir/aihub"
+cp ci/boring-builds-poc/module.yaml "$module_dir/module.yaml"
+jq -e --arg operator "$OPERATOR_IMAGE" '
+  . + {RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE: $operator}
+  | {relatedImages: (to_entries | map({name: .key, value: .value}))}
+' release-nudge.yaml > "$module_dir/related-images.yaml"
+
+"$PLATFORM_TOOLS" module lint --config "$module_dir/module.yaml"
 
 oc create namespace opendatahub --dry-run=client -o yaml | oc apply -f -
 
@@ -29,11 +38,10 @@ if [[ -d /poc/pull ]]; then
     create_pull_secret boring-builds-poc-registry-pull "$poc_registry/poc-model-registry" /poc/pull/model-registry.json
 fi
 
-# Supply the platform inputs an orchestrator would normally inject.
-oc -n opendatahub create configmap odh-modelregistry-config \
-    --from-literal="platformVersion=$PLATFORM_VERSION" --dry-run=client -o yaml | oc apply -f -
-oc apply -f "$rendered"
-oc -n opendatahub set env deployment/aihub-controller-manager APPLICATIONS_NAMESPACE=opendatahub
+"$PLATFORM_TOOLS" module deploy --kubeconfig "$KUBECONFIG" \
+    --config "$module_dir/module.yaml" --namespace opendatahub \
+    --platform-version "$PLATFORM_VERSION" --related-images-file "$module_dir/related-images.yaml"
+
 if [[ -d /poc/pull ]]; then
     oc -n opendatahub patch deployment aihub-controller-manager --type=strategic \
         -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"boring-builds-poc-operator-pull"}]}}}}'

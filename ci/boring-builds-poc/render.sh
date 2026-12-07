@@ -9,8 +9,13 @@ if [[ ! $operator_image =~ $digest_pattern ]]; then
     exit 1
 fi
 
-overlay=$(mktemp -d)
-trap 'rm -rf "$overlay"' EXIT
+if [[ $# -gt 1 ]]; then
+    overlay=$2
+    mkdir "$overlay"
+else
+    overlay=$(mktemp -d)
+    trap 'rm -rf "$overlay"' EXIT
+fi
 cp -R config/overlays/aihub/. "$overlay/"
 
 jq -er --arg pattern "$digest_pattern" '
@@ -44,4 +49,6 @@ jq -er --arg pattern "$digest_pattern" '
         'CATALOG_DATA_IMAGE_STREAM_SOURCE=' 'BENCHMARK_DATA_IMAGE_STREAM_SOURCE='
 } >> "$overlay/params.env"
 
-oc kustomize "$overlay"
+if [[ $# -eq 1 ]]; then
+    oc kustomize "$overlay"
+fi
