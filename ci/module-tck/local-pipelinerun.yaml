@@ -1,0 +1,97 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: modelregistry-module-tck-
+  namespace: module-tck
+  labels:
+    app.kubernetes.io/name: modelregistry-module-tck
+    app.kubernetes.io/part-of: model-registry-operator
+spec:
+  timeouts:
+    pipeline: 35m
+    tasks: 30m
+  taskRunTemplate:
+    serviceAccountName: module-tck-deployer
+  pipelineSpec:
+    tasks:
+      - name: module-tck
+        taskSpec:
+          volumes:
+            - name: source
+              emptyDir: {}
+          stepTemplate:
+            env:
+              - name: KUBECONFIG
+                value: /poc/source/kubeconfig
+              - name: SOURCE_URL
+                value: https://github.com/StevenTobin/model-registry-operator-bb.git
+              - name: SOURCE_REVISION
+                value: 5970ee77000888197745489b151c7e8f1407e6d9
+              - name: OPERATOR_IMAGE
+                value: quay.io/opendatahub/model-registry-operator:latest
+              - name: PLATFORM_VERSION
+                value: "3.5.0"
+              - name: TOOLS_BIN
+                value: /usr/local/bin/odh-platform-tools
+              - name: MODULE_DEFINITION
+                value: /poc/source/ci/module-tck/module.yaml
+              - name: INSTANCE_MANIFEST
+                value: /poc/source/ci/module-tck/instance.yaml
+              - name: RELATED_IMAGES_FILE
+                value: /poc/source/ci/module-tck/related-images.yaml
+              - name: MODULE_NAME
+                value: modelregistry
+              - name: MODULE_NAMESPACE
+                value: opendatahub
+              - name: ARTIFACTS_DIR
+                value: /poc/source/artifacts
+            volumeMounts:
+              - name: source
+                mountPath: /poc/source
+            workingDir: /poc/source
+          steps:
+            - name: checkout-and-prepare
+              image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                cat > "$KUBECONFIG" <<EOF
+                apiVersion: v1
+                kind: Config
+                clusters:
+                - name: in-cluster
+                  cluster:
+                    server: https://kubernetes.default.svc
+                    certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+                contexts:
+                - name: in-cluster
+                  context:
+                    cluster: in-cluster
+                    namespace: module-tck
+                    user: module-tck-deployer
+                current-context: in-cluster
+                users:
+                - name: module-tck-deployer
+                  user:
+                    token: $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+                EOF
+
+                git init -q .
+                git remote add origin "$SOURCE_URL"
+                git fetch -q --depth=1 origin "$SOURCE_REVISION"
+                git checkout -q --detach FETCH_HEAD
+                [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
+
+                oc create namespace opendatahub --dry-run=client -o yaml | oc apply -f -
+                bash ci/boring-builds-poc/nudge-to-related-images.sh \
+                  release-nudge.yaml \
+                  ci/module-tck/related-images.yaml \
+                  ci/module-tck/related-images.yaml \
+                  ci/module-tck/module.yaml
+            - name: run-module-tck
+              image: quay.io/stobin/odh-platform-tools:generic-module-tests
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                bash ci/module-tck/run.sh

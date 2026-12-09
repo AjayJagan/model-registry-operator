@@ -32,6 +32,12 @@ image-source preparation, cluster provisioning, pull credentials, and final
 cluster reclamation. Other module operators can reuse this harness by
 providing their own definition, instance fixture, and related-image adapter.
 
+`local-pipelinerun.yaml` is a non-Konflux simulation fixture. It clones the
+pushed module revision, creates an in-cluster kubeconfig from the TaskRun
+service account, runs the harness, and omits Snapshot/HCP provisioning. It
+requires a temporary service account with the permissions needed by
+platform-tools; remove that account and its bindings after the run.
+
 Build the tools image with `Dockerfile.platform-tools` and use a digest-pinned
 reference in real CI. The defaults in the example PipelineRun are temporary
 POC values and are not release references.
