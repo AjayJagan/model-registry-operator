@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1
+#
+# Build a runtime image for the generic module TCK pipeline.
+#
+# The tools fork currently uses a local replacement for the utilities testing
+# module, so both repositories are checked out as sibling directories under
+# /src before compiling the CLI.
+
+FROM golang:1.27-bookworm AS build
+
+ARG TOOLS_REPO=https://github.com/StevenTobin/odh-platform-tools.git
+ARG TOOLS_BRANCH=generic_module_tests
+ARG TOOLS_REF=5a10ef99e0ed6d0b8cf206972546cbf6ff3f69c
+ARG UTILITIES_REPO=https://github.com/StevenTobin/odh-platform-utilities.git
+ARG UTILITIES_BRANCH=generic_module_tests
+ARG UTILITIES_REF=a715e60b8789aefc4003d70c318ec33852378c53
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+
+RUN apt-get update \
+    && apt-get install --no-install-recommends --yes git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# Clone the branch first, then detach at the explicitly pinned commit. This
+# makes the build reproducible while allowing GitHub to serve the commit via
+# its branch ref.
+RUN git clone --branch "${TOOLS_BRANCH}" --no-tags "${TOOLS_REPO}" odh-platform-tools \
+    && git -C odh-platform-tools checkout --detach "${TOOLS_REF}" \
+    && git clone --branch "${UTILITIES_BRANCH}" --no-tags "${UTILITIES_REPO}" odh-platform-utilities \
+    && git -C odh-platform-utilities checkout --detach "${UTILITIES_REF}"
+
+WORKDIR /src/odh-platform-tools
+
+RUN go mod download
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
+    go build -trimpath -ldflags="-s -w" -o /out/odh-platform-tools ./cmd \
+    && install -d -m 0750 -o 1001 -g 1001 /out/home/default
+
+FROM registry.access.redhat.com/ubi10/ubi-minimal
+
+COPY --from=build --chown=1001:1001 /out/home/ /home/
+COPY --from=build /out/odh-platform-tools /usr/local/bin/odh-platform-tools
+
+ENV HOME=/home/default
+USER 1001
+ENTRYPOINT ["/usr/local/bin/odh-platform-tools"]
