@@ -29,6 +29,7 @@ spec:
           results:
             - name: run-l3
             - name: images
+            - name: operator-revision
           steps:
             - name: validate-snapshot
               image: &toolbox quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
@@ -41,18 +42,19 @@ spec:
                 #!/usr/bin/env bash
                 set -euo pipefail
                 snapshot=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json)
-                if jq -e '
-                  .spec.application == "boring-builds-poc" and
-                  .metadata.labels["pac.test.appstudio.openshift.io/event-type"] != "pull_request"
-                ' <<< "$snapshot" >/dev/null || jq -e '
-                  (.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "") |
-                  length > 0 and ltrimstr("refs/heads/") != "boring-builds-poc-l3-validation"
-                ' <<< "$snapshot" >/dev/null; then
-                  echo "This Snapshot is outside the disposable PR gate"
-                  printf 'false' > "$(results.run-l3.path)"
-                  printf '{}' > "$(results.images.path)"
-                  exit 0
-                fi
+                event=$(jq -er '.metadata.labels["pac.test.appstudio.openshift.io/event-type"]' <<< "$snapshot")
+                branch=$(jq -er '(.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "") | ltrimstr("refs/heads/")' <<< "$snapshot")
+                case "$event:$branch" in
+                  pull_request:boring-builds-poc-l3-validation|push:boring-builds-poc-fast-forward|push:boring-builds-poc-merge-commit)
+                    ;;
+                  *)
+                    echo "This Snapshot is outside the disposable L3 validation"
+                    printf 'false' > "$(results.run-l3.path)"
+                    printf '{}' > "$(results.images.path)"
+                    printf 'unused' > "$(results.operator-revision.path)"
+                    exit 0
+                    ;;
+                esac
                 jq -ce '
                     def image($component; $repo):
                       [.spec.components[] | select(.name == $component)] |
@@ -64,17 +66,20 @@ spec:
                       then error("Unexpected image or source for " + $component)
                       else .containerImage end;
                     if .spec.application != "boring-builds-poc"
-                      or .metadata.labels["pac.test.appstudio.openshift.io/event-type"] != "pull_request"
-                      or (.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "" | ltrimstr("refs/heads/")) != "boring-builds-poc-l3-validation"
                       or (.metadata.labels["appstudio.openshift.io/component"] |
                         IN("poc-ai-hub-operator", "poc-model-registry", "poc-model-registry-async-upload") | not)
-                    then error("Expected a native PR Snapshot for a component on the PoC validation branch")
+                    then error("Expected a native Snapshot for a PoC module component")
                     else {
                       operator: image("poc-ai-hub-operator"; "model-registry-operator"),
                       registry: image("poc-model-registry"; "model-registry"),
                       "async-upload": image("poc-model-registry-async-upload"; "model-registry")
                     } end
                   ' <<< "$snapshot" > "$(results.images.path)"
+                jq -er '
+                  .spec.components[] |
+                  select(.name == "poc-ai-hub-operator") |
+                  .source.git.revision | select(test("^[0-9a-f]{40}$"))
+                ' <<< "$snapshot" | tr -d '\n' > "$(results.operator-revision.path)"
                 printf 'true' > "$(results.run-l3.path)"
                 printf 'Snapshot %s supplies these exact images:\n' "$SNAPSHOT_NAME"
                 cat "$(results.images.path)"
@@ -125,11 +130,14 @@ spec:
             value: $(params.poc-config-revision)
           - name: images
             value: $(tasks.prepare.results.images)
+          - name: operator-revision
+            value: $(tasks.prepare.results.operator-revision)
         taskSpec:
           params:
             - name: credentials-secret
             - name: config-revision
             - name: images
+            - name: operator-revision
           volumes:
             - name: source
               emptyDir: {}
@@ -168,6 +176,8 @@ spec:
                 value: $(params.config-revision)
               - name: SNAPSHOT_IMAGES
                 value: $(params.images)
+              - name: OPERATOR_REVISION
+                value: $(params.operator-revision)
             volumeMounts:
               - name: source
                 mountPath: /poc/source
@@ -221,9 +231,16 @@ spec:
                 git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator.git "$CONFIG_REVISION"
                 git checkout -q --detach FETCH_HEAD
                 [[ $(git rev-parse HEAD) == "$CONFIG_REVISION" ]]
+                [[ $OPERATOR_REVISION =~ ^[0-9a-f]{40}$ ]]
+                git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator.git "$OPERATOR_REVISION"
+                [[ $(git rev-parse FETCH_HEAD) == "$OPERATOR_REVISION" ]]
+                manifests_root=$(mktemp -d)
+                trap 'rm -rf "$manifests_root"' EXIT
+                git archive "$OPERATOR_REVISION" config | tar -x -C "$manifests_root"
+                printf 'Installer revision: %s\nOperator manifest revision: %s\n' "$CONFIG_REVISION" "$OPERATOR_REVISION"
                 oc version
                 printf '%s\n' "$SNAPSHOT_IMAGES" > /poc/source/.snapshot-images.json
-                bash ci/boring-builds-poc/install.sh "$MODULE_DIR" /poc/source/.snapshot-images.json
+                bash ci/boring-builds-poc/install.sh "$MODULE_DIR" /poc/source/.snapshot-images.json "$manifests_root"
             - name: module-baseline
               image: *toolbox
               volumeMounts:

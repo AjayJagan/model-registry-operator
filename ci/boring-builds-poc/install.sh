@@ -8,8 +8,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${PLATFORM_TOOLS:?Set the path to the odh-platform-tools binary}"
 
 module_dir=${1:?Supply a directory for the staged module}
+manifests_root=${3:?Supply the Snapshot operator manifest source}
 mkdir "$module_dir"
-bash ci/boring-builds-poc/render.sh "${2:?Supply the Snapshot image JSON file}" "$module_dir/aihub"
+bash ci/boring-builds-poc/render.sh "${2:?Supply the Snapshot image JSON file}" "$module_dir/aihub" "$manifests_root"
 cp ci/boring-builds-poc/module.yaml "$module_dir/module.yaml"
 jq -Rn '
   {relatedImages: [inputs | select(startswith("RELATED_IMAGE_")) |
@@ -48,7 +49,7 @@ if [[ -d /poc/pull ]]; then
 fi
 oc wait crd/aihubs.components.platform.opendatahub.io --for=condition=Established --timeout=2m
 oc -n opendatahub rollout status deploy/aihub-controller-manager --timeout=10m
-oc apply -f config/samples/aihub/aihub_v1alpha1_aihub.yaml
+oc apply -f "$manifests_root/config/samples/aihub/aihub_v1alpha1_aihub.yaml"
 if [[ -d /poc/pull ]]; then
     wait_for_deployment() {
         local deployment=$1 deadline=$((SECONDS + 300)) existing
