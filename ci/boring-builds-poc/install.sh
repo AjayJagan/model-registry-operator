@@ -35,6 +35,7 @@ if [[ -d /poc/pull ]]; then
     poc_registry=quay.io/redhat-user-workloads/open-data-hub-tenant
     create_pull_secret boring-builds-poc-operator-pull "$poc_registry/poc-ai-hub-operator" /poc/pull/operator.json
     create_pull_secret boring-builds-poc-registry-pull "$poc_registry/poc-model-registry" /poc/pull/model-registry.json
+    create_pull_secret boring-builds-poc-async-upload-pull "$poc_registry/poc-model-registry-async-upload" /poc/pull/async-upload.json
 fi
 
 "$PLATFORM_TOOLS" module deploy --kubeconfig "$KUBECONFIG" \

@@ -1,7 +1,7 @@
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
-  generateName: boring-builds-poc-no-nudge-l3-
+  generateName: boring-builds-poc-pr-gate-l3-
   labels:
     pipelines.appstudio.openshift.io/type: test
 spec:
@@ -27,6 +27,7 @@ spec:
       - name: prepare
         taskSpec:
           results:
+            - name: run-l3
             - name: images
           steps:
             - name: validate-snapshot
@@ -39,8 +40,20 @@ spec:
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json |
-                  jq -ce '
+                snapshot=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json)
+                if jq -e '
+                  .spec.application == "boring-builds-poc" and
+                  .metadata.labels["pac.test.appstudio.openshift.io/event-type"] != "pull_request"
+                ' <<< "$snapshot" >/dev/null || jq -e '
+                  (.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "") |
+                  length > 0 and ltrimstr("refs/heads/") != "boring-builds-poc-l3-validation"
+                ' <<< "$snapshot" >/dev/null; then
+                  echo "This Snapshot is outside the disposable PR gate"
+                  printf 'false' > "$(results.run-l3.path)"
+                  printf '{}' > "$(results.images.path)"
+                  exit 0
+                fi
+                jq -ce '
                     def image($component; $repo):
                       [.spec.components[] | select(.name == $component)] |
                       if length != 1 then error("Missing or duplicate component: " + $component)
@@ -51,19 +64,26 @@ spec:
                       then error("Unexpected image or source for " + $component)
                       else .containerImage end;
                     if .spec.application != "boring-builds-poc"
-                      or .metadata.labels["pac.test.appstudio.openshift.io/event-type"] != "push"
-                      or .metadata.labels["appstudio.openshift.io/component"] != "poc-model-registry-async-upload"
-                    then error("Expected a PoC async-upload push Snapshot")
+                      or .metadata.labels["pac.test.appstudio.openshift.io/event-type"] != "pull_request"
+                      or (.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "" | ltrimstr("refs/heads/")) != "boring-builds-poc-l3-validation"
+                      or (.metadata.labels["appstudio.openshift.io/component"] |
+                        IN("poc-ai-hub-operator", "poc-model-registry", "poc-model-registry-async-upload") | not)
+                    then error("Expected a native PR Snapshot for a component on the PoC validation branch")
                     else {
                       operator: image("poc-ai-hub-operator"; "model-registry-operator"),
                       registry: image("poc-model-registry"; "model-registry"),
                       "async-upload": image("poc-model-registry-async-upload"; "model-registry")
                     } end
-                  ' > "$(results.images.path)"
+                  ' <<< "$snapshot" > "$(results.images.path)"
+                printf 'true' > "$(results.run-l3.path)"
                 printf 'Snapshot %s supplies these exact images:\n' "$SNAPSHOT_NAME"
                 cat "$(results.images.path)"
 
       - name: provision-hcp
+        when:
+          - input: $(tasks.prepare.results.run-l3)
+            operator: in
+            values: ["true"]
         runAfter:
           - prepare
         timeout: 2h15m
@@ -94,6 +114,10 @@ spec:
               {"HOSTED_MANAGEMENT_CLUSTER":"$(params.hcp-management-cluster)","COMPUTE_NODE_TYPE":"m5.2xlarge","HYPERSHIFT_NODE_COUNT":"3"}
 
       - name: test-on-hcp
+        when:
+          - input: $(tasks.prepare.results.run-l3)
+            operator: in
+            values: ["true"]
         params:
           - name: credentials-secret
             value: $(tasks.provision-hcp.results.secretRef)
@@ -125,6 +149,11 @@ spec:
                       items:
                         - key: .dockerconfigjson
                           path: model-registry.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-model-registry-async-upload-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: async-upload.json
           stepTemplate:
             env:
               - name: PLATFORM_VERSION
@@ -219,6 +248,14 @@ spec:
                     .spec.template.spec.containers[] |
                     select(.name == "catalog" and .image == $expected) |
                     "Model catalog uses the Snapshot registry image: " + .image'
+            - name: workload-smoke
+              image: *toolbox
+              volumeMounts:
+                - *hcp-mount
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                bash ci/boring-builds-poc/workload-smoke.sh /poc/source/.snapshot-images.json
     finally:
       - name: reclaim-hcp
         when:
