@@ -12,7 +12,7 @@ else
     overlay=$(mktemp -d)
     trap 'rm -rf "$overlay"' EXIT
 fi
-cp -R config/overlays/aihub/. "$overlay/"
+cp -R "${3:-.}/config/overlays/aihub/." "$overlay/"
 
 cat ci/boring-builds-poc/support-images.env > "$overlay/params.env"
 jq -er --arg pattern "$digest_pattern" '

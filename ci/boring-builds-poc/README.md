@@ -19,3 +19,13 @@ branch. Missing inputs, failed tests, and infrastructure errors in the
 validation path fail the check. Neither PR builds nor passing L3 runs
 publish a new GCL entry. Peer images in a native Snapshot are push-build
 candidates. An L3 pass is evidence for the exact tested image combination.
+
+
+The L3 runner checks out its own scripts at the trusted scenario revision.
+It separately fetches the Snapshot operator source revision and stages its
+install overlay and module instance manifest. The candidate image and
+install manifests therefore come from the same source revision.
+
+Pushes to the two disposable comparison branches also run L3. The
+fast-forward branch receives the exact PR commit, while the merge-commit
+branch receives a new Git commit with the same tree.

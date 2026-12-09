@@ -6,6 +6,18 @@ namespace=opendatahub
 job=l3-async-upload-smoke
 image=$(jq -er '."async-upload"' "$images_file")
 
+check_manifest_marker() {
+    local resource=$1 file=$2 expected live
+    expected=$(sed -n 's/^    ci.poc.opendatahub.io\/manifest-revision-proof: //p' "$file")
+    if [[ -n $expected ]]; then
+        live=$(oc get "$resource" -o json | jq -er '.metadata.annotations["ci.poc.opendatahub.io/manifest-revision-proof"]')
+        [[ $live == "$expected" ]]
+        printf 'Verified Snapshot manifest on %s: %s\n' "$resource" "$live"
+    fi
+}
+check_manifest_marker crd/aihubs.components.platform.opendatahub.io "$MODULE_DIR/aihub/components.platform.opendatahub.io_aihubs.yaml"
+check_manifest_marker clusterrole/aihub-manager-role "$MODULE_DIR/aihub/rbac/role.yaml"
+
 oc -n "$namespace" port-forward deployment/model-catalog 18080:8080 >/tmp/l3-catalog-port-forward.log 2>&1 &
 forward_pid=$!
 trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
