@@ -31,6 +31,8 @@ spec:
                 value: quay.io/opendatahub/model-registry-operator:latest
               - name: PLATFORM_VERSION
                 value: "3.5.0"
+              - name: NUDGE_FILE
+                value: release-nudge.yaml.public
               - name: TOOLS_BIN
                 value: /usr/local/bin/odh-platform-tools
               - name: MODULE_DEFINITION
@@ -85,7 +87,7 @@ spec:
 
                 oc create namespace opendatahub --dry-run=client -o yaml | oc apply -f -
                 bash ci/boring-builds-poc/nudge-to-related-images.sh \
-                  release-nudge.yaml \
+                  "$NUDGE_FILE" \
                   ci/module-tck/related-images.yaml \
                   ci/module-tck/related-images.yaml \
                   ci/module-tck/module.yaml

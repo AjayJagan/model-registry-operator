@@ -21,6 +21,9 @@ spec:
       - name: platform-version
         type: string
         default: "3.5.0"
+      - name: nudge-file
+        type: string
+        default: release-nudge.yaml
       - name: hcp-cluster-profile
         type: string
       - name: hcp-management-cluster
@@ -94,10 +97,13 @@ spec:
             value: $(tasks.prepare.results.source-url)
           - name: source-revision
             value: $(tasks.prepare.results.source-revision)
+          - name: nudge-file
+            value: $(params.nudge-file)
         taskSpec:
           params:
             - name: source-url
             - name: source-revision
+            - name: nudge-file
           volumes:
             - name: source
               emptyDir: {}
@@ -113,6 +119,8 @@ spec:
                   value: $(params.source-url)
                 - name: SOURCE_REVISION
                   value: $(params.source-revision)
+                - name: NUDGE_FILE
+                  value: $(params.nudge-file)
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
@@ -120,9 +128,9 @@ spec:
                 git fetch -q --depth=1 "$SOURCE_URL" "$SOURCE_REVISION"
                 git checkout -q --detach FETCH_HEAD
                 [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
-                jq -cr . release-nudge.yaml
+                jq -cr . "$NUDGE_FILE"
                 bash ci/boring-builds-poc/nudge-to-related-images.sh \
-                  release-nudge.yaml \
+                  "$NUDGE_FILE" \
                   ci/module-tck/related-images.yaml \
                   /tmp/related-images.yaml \
                   ci/module-tck/module.yaml
@@ -173,6 +181,8 @@ spec:
             value: $(tasks.prepare.results.source-url)
           - name: source-revision
             value: $(tasks.prepare.results.source-revision)
+          - name: nudge-file
+            value: $(params.nudge-file)
           - name: operator-image
             value: $(tasks.prepare.results.operator-image)
           - name: image-pull-secret
@@ -182,6 +192,7 @@ spec:
             - name: credentials-secret
             - name: source-url
             - name: source-revision
+            - name: nudge-file
             - name: operator-image
             - name: image-pull-secret
           volumes:
@@ -203,6 +214,8 @@ spec:
                 value: $(params.source-revision)
               - name: OPERATOR_IMAGE
                 value: $(params.operator-image)
+              - name: NUDGE_FILE
+                value: $(params.nudge-file)
             volumeMounts:
               - name: hcp-credentials
                 mountPath: /poc/hcp
@@ -229,7 +242,7 @@ spec:
                 git checkout -q --detach FETCH_HEAD
                 [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
                 oc version
-                jq -cr . release-nudge.yaml
+                jq -cr . "$NUDGE_FILE"
                 bash ci/boring-builds-poc/install.sh
             - name: module-tck
               image: $(params.tools-image)

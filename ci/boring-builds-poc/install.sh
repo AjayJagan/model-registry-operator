@@ -5,6 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${KUBECONFIG:?Set the provisioned HCP cluster kubeconfig}"
 : "${OPERATOR_IMAGE:?Set the candidate operator pullspec}"
 
+nudge_file=${NUDGE_FILE:-release-nudge.yaml}
 related_images_file=${RELATED_IMAGES_FILE:-ci/module-tck/related-images.yaml}
 
 # Carry only the sandbox pull credentials over to the ephemeral cluster.
@@ -19,7 +20,7 @@ fi
 
 oc create namespace opendatahub --dry-run=client -o yaml | oc apply -f -
 bash ci/boring-builds-poc/nudge-to-related-images.sh \
-    release-nudge.yaml \
+    "$nudge_file" \
     ci/module-tck/related-images.yaml \
     "$related_images_file" \
     ci/module-tck/module.yaml

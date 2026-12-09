@@ -15,13 +15,22 @@ The two operand Components have push pipelines only.
   Use `quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry` for the root
   Dockerfile and `quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry-async-upload`
   for the `jobs/async-upload` build context.
-- [release-nudge.yaml](../../release-nudge.yaml) is the automatically
-  maintained value source. Every value must be a valid
-  `@sha256:<64-hex-digit>` reference.
+- `release-nudge.yaml` is the automatically maintained Konflux value source.
+  Every value must be a valid `@sha256:<64-hex-digit>` reference.
+- [release-nudge.yaml.public](../../release-nudge.yaml.public) is the public-image
+  fixture for testing outside Konflux. Select it with `NUDGE_FILE` (the local
+  Tekton simulation already does this). For the local overlay renderer, also
+  set `REQUIRE_POC_REPOSITORIES=false` to disable the Konflux-private repository
+  assertions:
+
+  ```bash
+  NUDGE_FILE=release-nudge.yaml.public REQUIRE_POC_REPOSITORIES=false \
+    bash ci/boring-builds-poc/render.sh <operator-image-at-digest>
+  ```
 - [../module-tck/related-images.yaml](../module-tck/related-images.yaml) is the human-maintained canonical
   expected-image list. It owns the expected names and is always present in the
   repository; its JSON syntax is valid YAML. The preparation script reads each
-  name from this file, finds the matching value in `release-nudge.yaml`, and
+  name from this file, finds the matching value in the configured nudge file, and
   writes the values into the workspace copy before platform-tools consumes it.
   The Snapshot operator image is supplied separately to the controller-image
   token. PostgreSQL, the proxy, and catalog data are pinned install
