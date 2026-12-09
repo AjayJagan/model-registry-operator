@@ -72,6 +72,7 @@ type AIHubStatus struct {
 
 //+kubebuilder:object:root=true
 //+kubebuilder:resource:scope=Cluster
+//+kubebuilder:metadata:annotations="ci.poc.opendatahub.io/manifest-revision-proof=fast-forward-merge-proof"
 //+kubebuilder:subresource:status
 //+kubebuilder:printcolumn:name="AppNamespace",type=string,JSONPath=`.spec.applicationNamespace`
 //+kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
