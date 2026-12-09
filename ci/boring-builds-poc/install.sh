@@ -3,19 +3,18 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 : "${KUBECONFIG:?Set the provisioned HCP cluster kubeconfig}"
-: "${OPERATOR_IMAGE:?Set the candidate operator pullspec}"
 : "${PLATFORM_VERSION:?Set the standalone platform fixture version}"
 
 : "${PLATFORM_TOOLS:?Set the path to the odh-platform-tools binary}"
 
 module_dir=${1:?Supply a directory for the staged module}
 mkdir "$module_dir"
-bash ci/boring-builds-poc/render.sh "$OPERATOR_IMAGE" "$module_dir/aihub"
+bash ci/boring-builds-poc/render.sh "${2:?Supply the Snapshot image JSON file}" "$module_dir/aihub"
 cp ci/boring-builds-poc/module.yaml "$module_dir/module.yaml"
-jq -e --arg operator "$OPERATOR_IMAGE" '
-  . + {RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE: $operator}
-  | {relatedImages: (to_entries | map({name: .key, value: .value}))}
-' release-nudge.yaml > "$module_dir/related-images.yaml"
+jq -Rn '
+  {relatedImages: [inputs | select(startswith("RELATED_IMAGE_")) |
+    capture("^(?<name>[^=]+)=(?<value>.+)$")]}
+' < "$module_dir/aihub/params.env" > "$module_dir/related-images.yaml"
 
 "$PLATFORM_TOOLS" module lint --config "$module_dir/module.yaml"
 

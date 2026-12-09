@@ -1,7 +1,7 @@
 apiVersion: tekton.dev/v1
 kind: PipelineRun
 metadata:
-  generateName: boring-builds-poc-ai-hub-l3-
+  generateName: boring-builds-poc-no-nudge-l3-
   labels:
     pipelines.appstudio.openshift.io/type: test
 spec:
@@ -15,6 +15,8 @@ spec:
     params:
       - name: SNAPSHOT
         type: string
+      - name: poc-config-revision
+        type: string
       - name: hcp-cluster-profile
         type: string
       - name: hcp-management-cluster
@@ -23,22 +25,13 @@ spec:
         type: string
     tasks:
       - name: prepare
-        params:
-          - name: SNAPSHOT
-            value: $(params.SNAPSHOT)
         taskSpec:
-          params:
-            - name: SNAPSHOT
           results:
-            - name: event
-            - name: source-revision
-            - name: operator-image
+            - name: images
           steps:
             - name: validate-snapshot
               image: &toolbox quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
               env:
-                - name: SNAPSHOT
-                  value: $(params.SNAPSHOT)
                 - name: SNAPSHOT_NAME
                   valueFrom:
                     fieldRef:
@@ -46,37 +39,33 @@ spec:
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                event=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json |
-                    jq -er '.metadata.labels["pac.test.appstudio.openshift.io/event-type"]')
-                printf '%s' "$event" > "$(results.event.path)"
-                if [[ $event == push ]]; then
-                    echo "The L3 check provisions a cluster for PR builds."
-                    : > "$(results.source-revision.path)"
-                    : > "$(results.operator-image.path)"
-                    exit 0
-                fi
-                [[ $event == pull_request ]]
-                digest_pattern='^[a-z0-9.:-]+/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$'
-                component=$(jq -ce '
-                    select(.application == "boring-builds-poc")
-                    | [.components[] | select(.name == "poc-ai-hub-operator")]
-                    | if length == 1 then .[0] else error("Expected one PoC operator") end
-                ' <<< "$SNAPSHOT")
-                source=$(jq -er '.source.git.url' <<< "$component")
-                [[ ${source%.git} == https://github.com/AjayJagan/model-registry-operator ]]
-                revision=$(jq -er '.source.git.revision | select(test("^[0-9a-f]{40}$"))' <<< "$component")
-                image=$(jq -er '.containerImage' <<< "$component")
-                [[ $image =~ $digest_pattern ]]
-                [[ $image == quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@* ]]
-                printf '%s' "$revision" > "$(results.source-revision.path)"
-                printf '%s' "$image" > "$(results.operator-image.path)"
-                printf 'Source revision %s\nOperator image %s\n' "$revision" "$image"
+                oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json |
+                  jq -ce '
+                    def image($component; $repo):
+                      [.spec.components[] | select(.name == $component)] |
+                      if length != 1 then error("Missing or duplicate component: " + $component)
+                      else .[0] end |
+                      if (.source.git.url | rtrimstr(".git")) != ("https://github.com/AjayJagan/" + $repo)
+                        or (.containerImage | test("^quay\\.io/redhat-user-workloads/open-data-hub-tenant/" +
+                          $component + "@sha256:[0-9a-f]{64}$") | not)
+                      then error("Unexpected image or source for " + $component)
+                      else .containerImage end;
+                    if .spec.application != "boring-builds-poc"
+                      or .metadata.labels["pac.test.appstudio.openshift.io/event-type"] != "push"
+                      or .metadata.labels["appstudio.openshift.io/component"] != "poc-model-registry-async-upload"
+                    then error("Expected a PoC async-upload push Snapshot")
+                    else {
+                      operator: image("poc-ai-hub-operator"; "model-registry-operator"),
+                      registry: image("poc-model-registry"; "model-registry"),
+                      "async-upload": image("poc-model-registry-async-upload"; "model-registry")
+                    } end
+                  ' > "$(results.images.path)"
+                printf 'Snapshot %s supplies these exact images:\n' "$SNAPSHOT_NAME"
+                cat "$(results.images.path)"
 
       - name: provision-hcp
-        when:
-          - input: $(tasks.prepare.results.event)
-            operator: in
-            values: [pull_request]
+        runAfter:
+          - prepare
         timeout: 2h15m
         taskRef:
           resolver: git
@@ -105,22 +94,18 @@ spec:
               {"HOSTED_MANAGEMENT_CLUSTER":"$(params.hcp-management-cluster)","COMPUTE_NODE_TYPE":"m5.2xlarge","HYPERSHIFT_NODE_COUNT":"3"}
 
       - name: test-on-hcp
-        when:
-          - input: $(tasks.prepare.results.event)
-            operator: in
-            values: [pull_request]
         params:
           - name: credentials-secret
             value: $(tasks.provision-hcp.results.secretRef)
-          - name: source-revision
-            value: $(tasks.prepare.results.source-revision)
-          - name: operator-image
-            value: $(tasks.prepare.results.operator-image)
+          - name: config-revision
+            value: $(params.poc-config-revision)
+          - name: images
+            value: $(tasks.prepare.results.images)
         taskSpec:
           params:
             - name: credentials-secret
-            - name: source-revision
-            - name: operator-image
+            - name: config-revision
+            - name: images
           volumes:
             - name: source
               emptyDir: {}
@@ -150,10 +135,10 @@ spec:
                 value: /poc/source/.poc-bin/odh-platform-tools
               - name: MODULE_DIR
                 value: /poc/source/.poc-module
-              - name: SOURCE_REVISION
-                value: $(params.source-revision)
-              - name: OPERATOR_IMAGE
-                value: $(params.operator-image)
+              - name: CONFIG_REVISION
+                value: $(params.config-revision)
+              - name: SNAPSHOT_IMAGES
+                value: $(params.images)
             volumeMounts:
               - name: source
                 mountPath: /poc/source
@@ -202,13 +187,14 @@ spec:
                 #!/usr/bin/env bash
                 set -euo pipefail
                 test -s "$KUBECONFIG"
+                [[ $CONFIG_REVISION =~ ^[0-9a-f]{40}$ ]]
                 git init -q .
-                git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator.git "$SOURCE_REVISION"
+                git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator.git "$CONFIG_REVISION"
                 git checkout -q --detach FETCH_HEAD
-                [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
+                [[ $(git rev-parse HEAD) == "$CONFIG_REVISION" ]]
                 oc version
-                jq -cr . release-nudge.yaml
-                bash ci/boring-builds-poc/install.sh "$MODULE_DIR"
+                printf '%s\n' "$SNAPSHOT_IMAGES" > /poc/source/.snapshot-images.json
+                bash ci/boring-builds-poc/install.sh "$MODULE_DIR" /poc/source/.snapshot-images.json
             - name: module-baseline
               image: *toolbox
               volumeMounts:
@@ -220,16 +206,19 @@ spec:
                   --config "$MODULE_DIR/module.yaml" --namespace opendatahub \
                   --related-images-file "$MODULE_DIR/related-images.yaml" \
                   --expected-platform-version "$PLATFORM_VERSION"
-            - name: operator-tests
+            - name: verify-registry-image
               image: *toolbox
+              volumeMounts:
+                - *hcp-mount
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                printf 'PoC placeholder for the operator tests. Source revision %s\n' "$SOURCE_REVISION"
-                jq -r '
-                  "Model Registry image: \(.RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE)",
-                  "Async-upload image: \(.RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE)"
-                ' release-nudge.yaml
+                expected=$(jq -er .registry <<< "$SNAPSHOT_IMAGES")
+                oc -n opendatahub get deployment/model-catalog -o json |
+                  jq -er --arg expected "$expected" '
+                    .spec.template.spec.containers[] |
+                    select(.name == "catalog" and .image == $expected) |
+                    "Model catalog uses the Snapshot registry image: " + .image'
     finally:
       - name: reclaim-hcp
         when:
