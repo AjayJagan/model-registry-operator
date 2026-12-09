@@ -50,18 +50,27 @@ oc wait crd/aihubs.components.platform.opendatahub.io --for=condition=Establishe
 oc -n opendatahub rollout status deploy/aihub-controller-manager --timeout=10m
 oc apply -f config/samples/aihub/aihub_v1alpha1_aihub.yaml
 if [[ -d /poc/pull ]]; then
-    deadline=$((SECONDS + 300))
-    while :; do
-        catalog=$(oc -n opendatahub get deployment/model-catalog --ignore-not-found -o name)
-        if [[ -n $catalog ]]; then
-            break
-        fi
-        if (( SECONDS >= deadline )); then
-            echo "Timed out waiting for the model-catalog Deployment" >&2
-            exit 1
-        fi
-        sleep 5
+    wait_for_deployment() {
+        local deployment=$1 deadline=$((SECONDS + 300)) existing
+        while :; do
+            existing=$(oc -n opendatahub get "deployment/$deployment" --ignore-not-found -o name)
+            if [[ -n $existing ]]; then
+                return
+            fi
+            if (( SECONDS >= deadline )); then
+                oc get aihub/default-aihub -o json | jq '.status.conditions' >&2
+                echo "Timed out waiting for the $deployment Deployment" >&2
+                return 1
+            fi
+            sleep 5
+        done
+    }
+    for child in catalog-controller-manager model-registry-operator-controller-manager; do
+        wait_for_deployment "$child"
+        oc -n opendatahub patch deployment "$child" --type=strategic \
+            -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"boring-builds-poc-operator-pull"}]}}}}'
     done
+    wait_for_deployment model-catalog
     oc -n opendatahub patch deployment model-catalog --type=strategic \
         -p '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"boring-builds-poc-operator-pull"},{"name":"boring-builds-poc-registry-pull"}]}}}}'
 fi
