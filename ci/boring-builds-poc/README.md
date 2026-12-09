@@ -15,21 +15,52 @@ The two operand Components have push pipelines only.
   Use `quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry` for the root
   Dockerfile and `quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry-async-upload`
   for the `jobs/async-upload` build context.
-- [release-nudge.yaml](../../release-nudge.yaml) uses JSON syntax, which is valid
-  YAML and lets the runner validate it with jq. Before running L3 or enabling
-  nudges, append the actual `@sha256:…` digests from the operand push builds.
-  Check that each repository matches its build's `IMAGE_URL`. PostgreSQL, the
-  proxy, and catalog data are pinned install dependencies.
+- [release-nudge.yaml](../../release-nudge.yaml) is the automatically
+  maintained value source. Every value must be a valid
+  `@sha256:<64-hex-digit>` reference.
+- [../module-tck/related-images.yaml](../module-tck/related-images.yaml) is the human-maintained canonical
+  expected-image list. It owns the expected names and is always present in the
+  repository; its JSON syntax is valid YAML. The preparation script reads each
+  name from this file, finds the matching value in `release-nudge.yaml`, and
+  writes the values into the workspace copy before platform-tools consumes it.
+  The Snapshot operator image is supplied separately to the controller-image
+  token. PostgreSQL, the proxy, and catalog data are pinned install
+  dependencies.
+- `../module-tck/module.yaml` is the authored `PlatformModuleDefinition` used by the POC.
+  Its name is intentionally `modelregistry`: platform-tools derives the
+  release-handshake ConfigMap name as `odh-modelregistry-config`, which is the
+  ConfigMap read by the AI Hub controller.
+- `../module-tck/instance.yaml` is the test-owned `AIHub/default-aihub` fixture. The generic
+  TCK creates and UID-safely removes it; `module deploy` does not create it.
 - After confirming the tenant's legacy nudging path, direct each PoC operand
   Component's `spec.build-nudges-ref` to `poc-ai-hub-operator`. Limit Renovate
   file matching to `^release-nudge\.yaml$` and check that the bot targets the
   PoC branch and changes only the expected image. In this tenant, creating
   a namespace-wide `NudgeConfig` is a separate migration.
 
+## Generic module harness
+
+`../module-tck/run.sh` is the reusable inner harness ported from the generic
+module POC. It runs:
+
+1. `odh-platform-tools module lint`;
+2. `odh-platform-tools module deploy --wait`;
+3. `odh-platform-tools module test --instance` using the shared utilities TCK;
+4. JSON, JUnit, and diagnostics artifact collection; and
+5. `odh-platform-tools module undeploy` cleanup.
+
+`Dockerfile.platform-tools` builds the pinned tools image used by the harness.
+The Konflux-specific outer pipeline still owns Snapshot validation, HCP
+provisioning, pull credentials, and HCP reclamation. The image-source
+preparation never creates a new related-image list; it refreshes the committed
+canonical file in the workspace.
+
 ## Integration test scenario
 
-[its.yaml](its.yaml) resolves the [smoke PipelineRun](l3-smoke-pipelinerun.yaml).
-It prints the operator image and a placeholder message for each test suite.
+[its.yaml](its.yaml) currently resolves the [smoke PipelineRun](l3-smoke-pipelinerun.yaml),
+which is intentionally cheap and print-only. The cluster-backed
+[l3-pipelinerun.yaml](l3-pipelinerun.yaml) now uses the generic module harness
+and is the path to enable when HCP scenario parameters are available.
 
 The [HCP PipelineRun](l3-pipelinerun.yaml) is the starting point for a future
 cluster-backed test. It needs these scenario parameters under `spec.params`.
@@ -45,10 +76,16 @@ cluster-backed test. It needs these scenario parameters under `spec.params`.
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
 
-After the AI Hub installation reaches Ready, the baseline and operator test
-steps print placeholder messages and the candidate image or operand pins.
-A green PoC check confirms that the pipeline reached both steps. Functional
-coverage requires replacing the placeholders with the real suites.
+The cluster-backed PipelineRun keeps the Konflux Snapshot and HCP lifecycle
+steps, but deployment and verification are handled by platform-tools and the
+shared utilities TCK. The POC preserves HCP reclamation in `finally`; the
+module harness performs module cleanup before that cluster-level safety net.
+
+The AI Hub overlay also contains the Catalog CRD. Platform-tools undeploy
+removes the definition-backed AIHub CRD and installation, but deliberately does
+not guess ownership of additional CRDs. HCP reclamation removes that remaining
+cluster-scoped artifact in the real L3 flow; do not run this POC on a shared
+cluster without an explicit secondary-CRD cleanup policy.
 
 To render the exact overlay locally without a cluster connection, run
 `ci/boring-builds-poc/render.sh <candidate-image-at-digest>` from the repository.

@@ -15,6 +15,12 @@ spec:
     params:
       - name: SNAPSHOT
         type: string
+      - name: tools-image
+        type: string
+        default: quay.io/stobin/odh-platform-tools:generic-module-tests
+      - name: platform-version
+        type: string
+        default: "3.5.0"
       - name: hcp-cluster-profile
         type: string
       - name: hcp-management-cluster
@@ -34,6 +40,7 @@ spec:
             - name: SNAPSHOT
           results:
             - name: event
+            - name: source-url
             - name: source-revision
             - name: operator-image
           steps:
@@ -54,6 +61,7 @@ spec:
                 printf '%s' "$event" > "$(results.event.path)"
                 if [[ $event == push ]]; then
                     echo "The L3 check provisions a cluster for PR builds."
+                    : > "$(results.source-url.path)"
                     : > "$(results.source-revision.path)"
                     : > "$(results.operator-image.path)"
                     exit 0
@@ -71,11 +79,57 @@ spec:
                 image=$(jq -er '.containerImage' <<< "$component")
                 [[ $image =~ $digest_pattern ]]
                 [[ $image == quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@* ]]
+                printf '%s' "${source%.git}" > "$(results.source-url.path)"
                 printf '%s' "$revision" > "$(results.source-revision.path)"
-                printf '%s' "$image" > "$(results.operator-image.path)"
+                printf '%s' "$operator-image" > "$(results.operator-image.path)"
                 printf 'Source revision %s\nOperator image %s\n' "$revision" "$image"
 
+      - name: validate-source
+        when:
+          - input: $(tasks.prepare.results.event)
+            operator: in
+            values: [pull_request]
+        params:
+          - name: source-url
+            value: $(tasks.prepare.results.source-url)
+          - name: source-revision
+            value: $(tasks.prepare.results.source-revision)
+        taskSpec:
+          params:
+            - name: source-url
+            - name: source-revision
+          volumes:
+            - name: source
+              emptyDir: {}
+          steps:
+            - name: validate-release-inputs
+              image: *toolbox
+              volumeMounts:
+                - name: source
+                  mountPath: /poc/source
+              workingDir: /poc/source
+              env:
+                - name: SOURCE_URL
+                  value: $(params.source-url)
+                - name: SOURCE_REVISION
+                  value: $(params.source-revision)
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                git init -q .
+                git fetch -q --depth=1 "$SOURCE_URL" "$SOURCE_REVISION"
+                git checkout -q --detach FETCH_HEAD
+                [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
+                jq -cr . release-nudge.yaml
+                bash ci/boring-builds-poc/nudge-to-related-images.sh \
+                  release-nudge.yaml \
+                  ci/module-tck/related-images.yaml \
+                  /tmp/related-images.yaml \
+                  ci/module-tck/module.yaml
+
       - name: provision-hcp
+        runAfter:
+          - validate-source
         when:
           - input: $(tasks.prepare.results.event)
             operator: in
@@ -115,6 +169,8 @@ spec:
         params:
           - name: credentials-secret
             value: $(tasks.provision-hcp.results.secretRef)
+          - name: source-url
+            value: $(tasks.prepare.results.source-url)
           - name: source-revision
             value: $(tasks.prepare.results.source-revision)
           - name: operator-image
@@ -124,6 +180,7 @@ spec:
         taskSpec:
           params:
             - name: credentials-secret
+            - name: source-url
             - name: source-revision
             - name: operator-image
             - name: image-pull-secret
@@ -140,6 +197,8 @@ spec:
             env:
               - name: KUBECONFIG
                 value: /poc/hcp/kubeconfig
+              - name: SOURCE_URL
+                value: $(params.source-url)
               - name: SOURCE_REVISION
                 value: $(params.source-revision)
               - name: OPERATOR_IMAGE
@@ -158,32 +217,41 @@ spec:
                 - name: sandbox-pull
                   mountPath: /poc/pull
                   readOnly: true
+              env:
+                - name: RELATED_IMAGES_FILE
+                  value: /poc/source/ci/module-tck/related-images.yaml
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
                 test -s "$KUBECONFIG"
                 git init -q .
-                git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator.git "$SOURCE_REVISION"
+                git fetch -q --depth=1 "$SOURCE_URL" "$SOURCE_REVISION"
                 git checkout -q --detach FETCH_HEAD
                 [[ $(git rev-parse HEAD) == "$SOURCE_REVISION" ]]
                 oc version
                 jq -cr . release-nudge.yaml
                 bash ci/boring-builds-poc/install.sh
-            - name: boring-build-baseline
-              image: *toolbox
-              script: |
-                #!/usr/bin/env bash
-                printf 'PoC placeholder for the Boring Build baseline. Operator image %s\n' "$OPERATOR_IMAGE"
-            - name: operator-tests
-              image: *toolbox
+            - name: module-tck
+              image: $(params.tools-image)
+              env:
+                - name: MODULE_DEFINITION
+                  value: /poc/source/ci/module-tck/module.yaml
+                - name: INSTANCE_MANIFEST
+                  value: /poc/source/ci/module-tck/instance.yaml
+                - name: RELATED_IMAGES_FILE
+                  value: /poc/source/ci/module-tck/related-images.yaml
+                - name: MODULE_NAME
+                  value: modelregistry
+                - name: MODULE_NAMESPACE
+                  value: opendatahub
+                - name: PLATFORM_VERSION
+                  value: $(params.platform-version)
+                - name: ARTIFACTS_DIR
+                  value: /poc/source/artifacts
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                printf 'PoC placeholder for the operator tests. Source revision %s\n' "$SOURCE_REVISION"
-                jq -r '
-                  "Model Registry image: \(.RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE)",
-                  "Async-upload image: \(.RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE)"
-                ' release-nudge.yaml
+                bash ci/module-tck/run.sh
     finally:
       - name: reclaim-hcp
         when:
