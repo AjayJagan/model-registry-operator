@@ -4,7 +4,7 @@ kind: ClusterRole
 metadata:
   name: aihub-manager-role
   annotations:
-    ci.poc.opendatahub.io/manifest-revision-proof: pr-overlay-only
+    ci.poc.opendatahub.io/manifest-revision-proof: fast-forward-merge-proof
 rules:
 # --- AIHub's own singleton CR ---
 - apiGroups:
