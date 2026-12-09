@@ -3,6 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
+    ci.poc.opendatahub.io/manifest-revision-proof: pr-overlay-only
     controller-gen.kubebuilder.io/version: v0.20.1
   name: aihubs.components.platform.opendatahub.io
 spec:

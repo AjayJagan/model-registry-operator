@@ -1,40 +1,31 @@
-# Model Registry L3 without nudging
+# Model Registry L3 PR gate experiment
 
-This experiment uses a real async-upload push Snapshot from the
-`boring-builds-poc` Konflux application. It keeps the existing nudge
-configuration and PR gate on their original branches.
+The manual push PoC proved that a Konflux Snapshot can supply the exact
+operator, registry service, and async-upload digests without nudges.
+This branch extends the same pipeline to native component PR Snapshots
+targeting the disposable `boring-builds-poc-l3-validation` branch.
 
-## Snapshot and test inputs
+Use the three PoC component contexts on a single integration scenario in
+`boring-builds-poc`. The contexts also match push events. The pipeline
+filters out pushes and other branches before provisioning. On the validation
+branch it requires all three component digests, deploys them on HCP,
+runs the shared module baseline, calls the model catalog sources API,
+and starts the exact async-upload job image with `--help`. The smoke
+checks startup and its CLI. A test that transfers model data would also
+need storage and a registry instance fixture.
 
-The [PipelineRun](l3-pipelinerun.yaml) accepts a Snapshot triggered by
-`poc-model-registry-async-upload` on a push. It checks that the Snapshot
-contains exactly one image for each of the operator, registry service, and
-async-upload job and that each comes from its expected fork and PoC image
-repository. All three must use digest references. The test reuses the
-operator image already in the Snapshot and injects the operand digests at
-install time. The four support image pins in
-[support-images.env](support-images.env) are fixed test inputs.
+Require the native Konflux check on the originating PR's protected target
+branch. Missing inputs, failed tests, and infrastructure errors in the
+validation path fail the check. Neither PR builds nor passing L3 runs
+publish a new GCL entry. Peer images in a native Snapshot are push-build
+candidates. An L3 pass is evidence for the exact tested image combination.
 
-The pipeline lints and installs the candidate with `odh-platform-tools`,
-runs its shared baseline on HCP, checks the deployed model catalog image,
-and reclaims the temporary cluster. The baseline checks the exact
-async-upload image in the operator configuration. Exercising an upload
-requires a functional test.
 
-## Manual experiment
+The L3 runner checks out its own scripts at the trusted scenario revision.
+It separately fetches the Snapshot operator source revision and stages its
+install overlay and module instance manifest. The candidate image and
+install manifests therefore come from the same source revision.
 
-Register a separate manual IntegrationTestScenario in `boring-builds-poc`
-that resolves the PipelineRun at the experiment commit. Set
-`poc-config-revision` to that same commit and supply the existing approved HCP
-profile, management cluster, and release parameters. The config revision
-selects the PoC install and test files. The three artifact digests come from
-the operand Snapshot.
-
-Trigger the scenario on an async-upload push Snapshot with all three
-components. The run logs the selected digests before provisioning. This
-experiment checks Snapshot-to-L3 wiring. Automatic scheduling, required
-release gating, and downstream promotion require separate verification.
-
-To inspect the rendered manifests locally, run
-`ci/boring-builds-poc/render.sh <snapshot-images.json>`. Use the JSON object
-printed by the pipeline, with keys `operator`, `registry`, and `async-upload`.
+Pushes to the two disposable comparison branches also run L3. The
+fast-forward branch receives the exact PR commit, while the merge-commit
+branch receives a new Git commit with the same tree.
