@@ -1,6 +1,6 @@
 {
-  "RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE": "quay.io/opendatahub/model-registry@sha256:6a21ceb86f231061c03f8955bc23c20c3b4954cbab717d771621f559fd51caf2",
-  "RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE": "quay.io/opendatahub/model-registry-job-async-upload@sha256:e203e91b2ebdd9bacddeb1f55f9fa077f9ab2650f03369b2dad6541091653705",
+  "RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE": "quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry@sha256:7b0217c3fc53ad2f74bda93d98108c2a3382467b8cbbe4aba6f50bcca401c075",
+  "RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE": "quay.io/redhat-user-workloads/open-data-hub-tenant/poc-model-registry-async-upload@sha256:1f1ba09fb8b56349e86338c365272d40d57acef9b5ba2a7ab27a4f072639dcb4",
   "RELATED_IMAGE_POSTGRESQL_16_IMAGE": "quay.io/sclorg/postgresql-16-c10s@sha256:b276d39cf250682337b1abdd77263fc3239f31c371ab1b48e4a2e0cc9423038f",
   "RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE": "quay.io/opendatahub/odh-kube-rbac-proxy@sha256:a04a34815269b07874f50bfa22ad271875f0ca80e5a671af180fa0e46dddd9d9",
   "RELATED_IMAGE_ODH_MODEL_METADATA_COLLECTION_IMAGE": "quay.io/opendatahub/odh-model-metadata-collection@sha256:21d5e97f9bd1c96a5f9647db886272d8bfe6cf88d736ee6390e1aae7168ee183",
