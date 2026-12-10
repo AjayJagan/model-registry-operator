@@ -78,9 +78,9 @@ cluster-backed test. It needs these scenario parameters under `spec.params`.
   `hcp-releases`. The releases parameter accepts OpenShift CI release JSON,
   for example
   `{"latest":{"release":{"channel":"stable","version":"4.22","architecture":"multi"}}}`.
-- `image-pull-secret` refers to a dockerconfigjson Secret with a pull-only
-  credential for the three managed PoC image repositories. The default name is
-  `boring-builds-poc-image-pull`.
+- Deployment uses the generated pull-only secrets for the three PoC image
+  repositories. `image-pull-secret` can supply an additional dockerconfigjson
+  Secret. The default name is `boring-builds-poc-image-pull`.
 - The integration runner must be able to provision and reclaim HCP clusters
   using the chosen profile. The pipeline uses the kubeconfig Secret returned
   by the provisioning task and deletes the claim created by the run.
@@ -108,3 +108,8 @@ To retain the archive, set the ITS `diagnostics-oci-repo` parameter to a
 private POC OCI repository and provide the `boring-builds-poc-l3-artifact-push`
 registry secret. The final task logs the artifact reference after upload.
 Collection and upload failures preserve the original test result.
+
+The HCP scenario creates or updates one L3 comment on each current module
+operator PR to `boring-builds-poc`. The comment includes the result and Konflux
+run link, plus the private OCI reference when upload succeeds. The trusted
+reporter reads `commenter-token` from `boring-builds-poc-pr-commenter`.
