@@ -109,7 +109,7 @@ private POC OCI repository and provide the `boring-builds-poc-l3-artifact-push`
 registry secret. The final task logs the artifact reference after upload.
 Collection and upload failures preserve the original test result.
 
-The HCP scenario creates or updates one L3 comment on each current module
+The [PoC HCP scenario](its-odh-l3-report.yaml) creates or updates one L3 comment on each current module
 operator PR to `boring-builds-poc`. The comment includes the result and Konflux
 run link, plus the private OCI reference when upload succeeds. The trusted
 reporter reads `commenter-token` from `boring-builds-poc-pr-commenter`.
