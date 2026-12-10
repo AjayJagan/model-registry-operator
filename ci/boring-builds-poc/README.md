@@ -88,7 +88,8 @@ cluster-backed test. It needs these scenario parameters under `spec.params`.
 The cluster-backed PipelineRun keeps the Konflux Snapshot and HCP lifecycle
 steps, but deployment and verification are handled by platform-tools and the
 shared utilities TCK. The POC preserves HCP reclamation in `finally`; the
-module harness performs module cleanup before that cluster-level safety net.
+module harness cleans up a successful install. On failure, the disposable
+HCP run keeps the module in place for diagnostics before reclaiming the cluster.
 
 The AI Hub overlay also contains the Catalog CRD. Platform-tools undeploy
 removes the definition-backed AIHub CRD and installation, but deliberately does
@@ -98,3 +99,12 @@ cluster without an explicit secondary-CRD cleanup policy.
 
 To render the exact overlay locally without a cluster connection, run
 `ci/boring-builds-poc/render.sh <candidate-image-at-digest>` from the repository.
+
+## Failure diagnostics
+
+On an HCP test failure, the final task collects workload status, events,
+and pod logs from `opendatahub` and runs the standard OpenShift must-gather.
+To retain the archive, set the ITS `diagnostics-oci-repo` parameter to a
+private POC OCI repository and provide the `boring-builds-poc-l3-artifact-push`
+registry secret. The final task logs the artifact reference after upload.
+Collection and upload failures preserve the original test result.

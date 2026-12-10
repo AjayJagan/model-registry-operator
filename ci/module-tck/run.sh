@@ -40,6 +40,11 @@ finish() {
     run_status=$?
     set +e
 
+    if [[ "$cleanup_needed" == true && "$run_status" -ne 0 && "${DEFER_FAILED_MODULE_CLEANUP:-false}" == true ]]; then
+        printf '%s\n' 'Leaving the failed module on the disposable cluster for L3 diagnostics.'
+        exit "$run_status"
+    fi
+
     if [[ "$cleanup_needed" == true ]]; then
         "$TOOLS_BIN" module undeploy "$MODULE_NAME" \
             --timeout "$CLEANUP_TIMEOUT" \
