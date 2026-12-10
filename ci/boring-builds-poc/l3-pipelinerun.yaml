@@ -8,7 +8,7 @@ spec:
   timeouts:
     pipeline: 4h
     tasks: 3h45m
-    finally: 10m
+    finally: 14m
   taskRunTemplate:
     serviceAccountName: konflux-integration-runner
   pipelineSpec:
@@ -30,6 +30,9 @@ spec:
         type: string
       - name: hcp-releases
         type: string
+      - name: diagnostics-oci-repo
+        type: string
+        default: ""
       - name: image-pull-secret
         type: string
         default: boring-builds-poc-image-pull
@@ -261,6 +264,8 @@ spec:
                   value: $(params.platform-version)
                 - name: ARTIFACTS_DIR
                   value: /poc/source/artifacts
+                - name: DEFER_FAILED_MODULE_CLEANUP
+                  value: "true"
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
@@ -278,14 +283,82 @@ spec:
             value: $(tasks.provision-hcp.results.testPlatformClusterClaimNamespace)
           - name: owner-uid
             value: $(context.pipelineRun.uid)
+          - name: test-status
+            value: $(tasks.test-on-hcp.status)
+          - name: credentials-secret
+            value: $(tasks.provision-hcp.results.secretRef)
+          - name: diagnostics-oci-repo
+            value: $(params.diagnostics-oci-repo)
         taskSpec:
           params:
             - name: claim
             - name: namespace
             - name: owner-uid
+            - name: test-status
+            - name: credentials-secret
+            - name: diagnostics-oci-repo
+          volumes:
+            - name: diagnostics
+              emptyDir:
+                sizeLimit: 1Gi
+            - name: hcp-credentials
+              secret:
+                secretName: $(params.credentials-secret)
+                optional: true
+            - name: diagnostics-registry
+              secret:
+                secretName: boring-builds-poc-l3-artifact-push
+                optional: true
           steps:
+            # Keep collection and reclaim in one task so Tekton cannot run them in parallel.
+            - name: gather-on-failure
+              image: *toolbox
+              timeout: 7m
+              onError: continue
+              env:
+                - name: TEST_STATUS
+                  value: $(params.test-status)
+                - name: KUBECONFIG
+                  value: /poc/hcp/kubeconfig
+              volumeMounts:
+                - name: hcp-credentials
+                  mountPath: /poc/hcp
+                  readOnly: true
+                - name: diagnostics
+                  mountPath: /poc/diagnostics
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                [[ "$TEST_STATUS" == Failed ]] || exit 0
+                if [[ ! -s "$KUBECONFIG" ]]; then
+                  echo "HCP credentials unavailable; see the failing task logs."
+                  exit 0
+                fi
+
+                cd /poc/diagnostics
+                mkdir -p module
+                oc -n opendatahub --request-timeout=10s get pods,jobs -o wide > module/workloads.txt 2>&1 || true
+                cat module/workloads.txt
+                oc -n opendatahub --request-timeout=10s get events --sort-by=.lastTimestamp > module/events.txt 2>&1 || true
+                oc -n opendatahub --request-timeout=10s get pods -o name |
+                  while IFS= read -r pod; do
+                    oc -n opendatahub --request-timeout=10s logs "$pod" --all-containers --prefix \
+                      --tail=150 --limit-bytes=131072 --pod-running-timeout=5s \
+                      > "module/${pod#pod/}.log" 2>&1 || true
+                  done || true
+
+                if ! oc adm must-gather --timeout=4m --dest-dir=openshift > module/must-gather.log 2>&1; then
+                  echo "OpenShift must-gather did not finish. Saving the available diagnostics."
+                fi
+                if [[ -d openshift ]] && (( $(du -sk openshift | cut -f1) <= 262144 )); then
+                  tar -czf diagnostics.tar.gz module openshift
+                else
+                  echo "OpenShift capture is missing or exceeds 256 MiB. Saving module diagnostics."
+                  tar -czf diagnostics.tar.gz module
+                fi
             - name: delete-owned-claim
               image: *toolbox
+              timeout: 2m
               env:
                 - name: CLAIM
                   value: $(params.claim)
@@ -302,3 +375,31 @@ spec:
                 [[ -n $claim ]] || exit 0
                 jq -e --arg uid "$OWNER_UID" 'any(.metadata.ownerReferences[]?; .uid == $uid and .kind == "PipelineRun")' <<< "$claim" >/dev/null
                 oc -n "$CLAIM_NAMESPACE" delete "$resource" "$CLAIM" --ignore-not-found --wait=false
+            - name: publish-diagnostics
+              image: *toolbox
+              timeout: 3m
+              onError: continue
+              env:
+                - name: OCI_REPO
+                  value: $(params.diagnostics-oci-repo)
+                - name: RUN_NAME
+                  value: $(context.pipelineRun.name)
+              volumeMounts:
+                - name: diagnostics
+                  mountPath: /poc/diagnostics
+                  readOnly: true
+                - name: diagnostics-registry
+                  mountPath: /poc/registry
+                  readOnly: true
+              script: |
+                #!/bin/sh
+                set -eu
+                cd /poc/diagnostics
+                [ -s diagnostics.tar.gz ] || exit 0
+                if [ -z "$OCI_REPO" ] || [ ! -s /poc/registry/.dockerconfigjson ]; then
+                  echo "Private OCI artifact storage is not configured. See the L3 task logs."
+                  exit 0
+                fi
+                oc image append --registry-config /poc/registry/.dockerconfigjson \
+                  --to "$OCI_REPO:$RUN_NAME" diagnostics.tar.gz
+                echo "L3 diagnostics: $OCI_REPO:$RUN_NAME"
