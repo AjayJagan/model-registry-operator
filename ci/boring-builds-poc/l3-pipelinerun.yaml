@@ -7,8 +7,8 @@ metadata:
 spec:
   timeouts:
     pipeline: 4h
-    tasks: 3h45m
-    finally: 14m
+    tasks: 3h41m
+    finally: 18m
   taskRunTemplate:
     serviceAccountName: konflux-integration-runner
   pipelineSpec:
@@ -62,17 +62,22 @@ spec:
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                event=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json |
-                    jq -er '.metadata.labels["pac.test.appstudio.openshift.io/event-type"]')
-                printf '%s' "$event" > "$(results.event.path)"
-                if [[ $event == push ]]; then
-                    echo "The L3 check provisions a cluster for PR builds."
+                metadata=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json)
+                if ! jq -e '
+                    .spec.application == "boring-builds-poc"
+                    and .metadata.labels["appstudio.openshift.io/component"] == "poc-ai-hub-operator"
+                    and .metadata.labels["pac.test.appstudio.openshift.io/event-type"] == "pull_request"
+                    and ((.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "")
+                        | ltrimstr("refs/heads/")) == "boring-builds-poc"
+                ' <<< "$metadata" >/dev/null; then
+                    echo "This Snapshot is outside the PoC module-operator PR check."
+                    printf '%s' skip > "$(results.event.path)"
                     : > "$(results.source-url.path)"
                     : > "$(results.source-revision.path)"
                     : > "$(results.operator-image.path)"
                     exit 0
                 fi
-                [[ $event == pull_request ]]
+                printf '%s' pull_request > "$(results.event.path)"
                 digest_pattern='^[a-z0-9.:-]+/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$'
                 component=$(jq -ce '
                     select(.application == "boring-builds-poc")
@@ -87,7 +92,7 @@ spec:
                 [[ $image == quay.io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@* ]]
                 printf '%s' "${source%.git}" > "$(results.source-url.path)"
                 printf '%s' "$revision" > "$(results.source-revision.path)"
-                printf '%s' "$operator-image" > "$(results.operator-image.path)"
+                printf '%s' "$image" > "$(results.operator-image.path)"
                 printf 'Source revision %s\nOperator image %s\n' "$revision" "$image"
 
       - name: validate-source
@@ -205,8 +210,29 @@ spec:
               secret:
                 secretName: $(params.credentials-secret)
             - name: sandbox-pull
-              secret:
-                secretName: $(params.image-pull-secret)
+              projected:
+                sources:
+                  - secret:
+                      name: $(params.image-pull-secret)
+                      optional: true
+                      items:
+                        - key: .dockerconfigjson
+                          path: combined.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-ai-hub-operator-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: operator.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-model-registry-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: model-registry.json
+                  - secret:
+                      name: imagerepository-for-boring-builds-poc-poc-model-registry-async-upload-image-pull
+                      items:
+                        - key: .dockerconfigjson
+                          path: async-upload.json
           stepTemplate:
             env:
               - name: KUBECONFIG
@@ -289,6 +315,8 @@ spec:
             value: $(tasks.provision-hcp.results.secretRef)
           - name: diagnostics-oci-repo
             value: $(params.diagnostics-oci-repo)
+          - name: pipeline-status
+            value: $(tasks.status)
         taskSpec:
           params:
             - name: claim
@@ -297,6 +325,7 @@ spec:
             - name: test-status
             - name: credentials-secret
             - name: diagnostics-oci-repo
+            - name: pipeline-status
           volumes:
             - name: diagnostics
               emptyDir:
@@ -387,7 +416,6 @@ spec:
               volumeMounts:
                 - name: diagnostics
                   mountPath: /poc/diagnostics
-                  readOnly: true
                 - name: diagnostics-registry
                   mountPath: /poc/registry
                   readOnly: true
@@ -402,4 +430,122 @@ spec:
                 fi
                 oc image append --registry-config /poc/registry/.dockerconfigjson \
                   --to "$OCI_REPO:$RUN_NAME" diagnostics.tar.gz
-                echo "L3 diagnostics: $OCI_REPO:$RUN_NAME"
+                printf '%s\n' "$OCI_REPO:$RUN_NAME" | tee oci-ref
+            - &report-pr
+              name: report-pr
+              image: *toolbox
+              timeout: 2m
+              onError: continue
+              env:
+                - name: GITHUB_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: boring-builds-poc-pr-commenter
+                      key: commenter-token
+                      optional: true
+                - name: SNAPSHOT_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['appstudio.openshift.io/snapshot']
+                - name: RUN_NAME
+                  value: $(context.pipelineRun.name)
+                - name: PIPELINE_STATUS
+                  value: $(params.pipeline-status)
+                - name: REPORT_TITLE
+                  value: ODH L3
+              volumeMounts:
+                - name: diagnostics
+                  mountPath: /poc/diagnostics
+                  readOnly: true
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                if [[ -z ${GITHUB_TOKEN:-} ]]; then
+                    echo "PoC PR commenter credential is unavailable."
+                    exit 0
+                fi
+
+                snapshot=$(oc -n open-data-hub-tenant get snapshot "$SNAPSHOT_NAME" -o json)
+                if ! jq -e '
+                    .spec.application == "boring-builds-poc"
+                    and .metadata.labels["appstudio.openshift.io/component"] == "poc-ai-hub-operator"
+                    and .metadata.labels["pac.test.appstudio.openshift.io/event-type"] == "pull_request"
+                    and ((.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "")
+                        | ltrimstr("refs/heads/")) == "boring-builds-poc"
+                ' <<< "$snapshot" >/dev/null; then
+                    echo "Skipping comment for an unrelated Snapshot."
+                    exit 0
+                fi
+                pr_number=$(jq -er '.metadata.labels["pac.test.appstudio.openshift.io/pull-request"]
+                    | select(test("^[1-9][0-9]*$"))' <<< "$snapshot")
+                revision=$(jq -er '.metadata.annotations["pac.test.appstudio.openshift.io/sha"]
+                    | select(test("^[0-9a-f]{40}$"))' <<< "$snapshot")
+
+                github() {
+                    printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" |
+                        curl --config - --fail --silent --show-error --max-time 15 \
+                            --header 'Accept: application/vnd.github+json' "$@"
+                }
+                api=https://api.github.com
+                repo="$api/repos/AjayJagan/model-registry-operator"
+                pr=$(github "$repo/pulls/$pr_number")
+                if ! jq -e --arg revision "$revision" '
+                    .state == "open" and .base.ref == "boring-builds-poc" and .head.sha == $revision
+                ' <<< "$pr" >/dev/null; then
+                    echo "Skipping comment for an older or closed pull request revision."
+                    exit 0
+                fi
+
+                marker='<!-- boring-builds-poc-odh-l3 -->'
+                run_url="https://konflux-ui.apps.stone-prd-rh01.pg1f.p1.openshiftapps.com/ns/open-data-hub-tenant/pipelinerun/$RUN_NAME"
+                case "$PIPELINE_STATUS" in
+                    Succeeded|Completed) status=Passed ;;
+                    Failed) status=Failed ;;
+                    *) status="$PIPELINE_STATUS" ;;
+                esac
+                body=$(printf '%s\n### %s · %s\n\nCommit `%s` · [Konflux run](%s)' \
+                    "$marker" "$REPORT_TITLE" "$status" "${revision:0:7}" "$run_url")
+                if [[ -s /poc/diagnostics/oci-ref ]]; then
+                    artifact=$(cat /poc/diagnostics/oci-ref)
+                    body+=$(printf '\n\nPrivate diagnostics bundle `%s`' "$artifact")
+                fi
+                payload=$(jq -cn --arg body "$body" '{body:$body}')
+                login=$(github "$api/user" | jq -er '.login')
+                comments_url="$repo/issues/$pr_number/comments"
+                for ((page=1; ; page++)); do
+                    comments=$(github "$comments_url?per_page=100&page=$page")
+                    comment_id=$(jq -r --arg marker "$marker" --arg login "$login" '
+                        map(select(.user.login == $login and (.body | startswith($marker)))) | last | .id // empty
+                    ' <<< "$comments")
+                    if [[ -n $comment_id ]] || [[ $(jq 'length' <<< "$comments") -lt 100 ]]; then
+                        break
+                    fi
+                done
+                if [[ -n $comment_id ]]; then
+                    method=PATCH
+                    url="$repo/issues/comments/$comment_id"
+                else
+                    method=POST
+                    url="$comments_url"
+                fi
+                github --request "$method" --header 'Content-Type: application/json' --data "$payload" "$url" |
+                    jq -er '.html_url | "L3 PR comment: " + .'
+      - name: report-without-hcp
+        when:
+          - input: $(tasks.provision-hcp.status)
+            operator: notin
+            values: [Succeeded]
+          - input: $(tasks.prepare.results.event)
+            operator: in
+            values: [pull_request]
+        params:
+          - name: pipeline-status
+            value: $(tasks.status)
+        taskSpec:
+          params:
+            - name: pipeline-status
+          volumes:
+            - name: diagnostics
+              emptyDir: {}
+          steps:
+            - *report-pr
