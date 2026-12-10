@@ -103,13 +103,17 @@ To render the exact overlay locally without a cluster connection, run
 ## Failure diagnostics
 
 On an HCP test failure, the final task collects workload status, events,
-and pod logs from `opendatahub` and runs the standard OpenShift must-gather.
-To retain the archive, set the ITS `diagnostics-oci-repo` parameter to a
-private POC OCI repository and provide the `boring-builds-poc-l3-artifact-push`
-registry secret. The final task logs the artifact reference after upload.
-Collection and upload failures preserve the original test result.
+and pod logs from `opendatahub` and runs the standard OpenShift must-gather
+before reclaiming HCP. The TCK writes JUnit to a per-run workspace so the
+final task can include it when available.
 
-The [PoC HCP scenario](its-odh-l3-report.yaml) creates or updates one L3 comment on each current module
-operator PR to `boring-builds-poc`. The comment includes the result and Konflux
-run link, plus the private OCI reference when upload succeeds. The trusted
-reporter reads `commenter-token` from `boring-builds-poc-pr-commenter`.
+To enable failure comments in the [PoC HCP scenario](its-odh-l3-report.yaml),
+set `diagnostics-oci-repo` to a private PoC OCI repository and supply its
+dockerconfigjson credential in `boring-builds-poc-l3-artifact-push`. After an
+ORAS upload, the shared `pull-request-comment` StepAction posts the result,
+JUnit summary when available, and artifact retrieval instructions. When upload
+is unavailable, the Konflux check still reports the result.
+
+The two trusted final tasks supply `commenter-token` from
+`boring-builds-poc-pr-commenter` through their task-level Pod templates.
+Keep the GitHub token scoped to the PoC fork.
