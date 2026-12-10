@@ -1,0 +1,28 @@
+apiVersion: appstudio.redhat.com/v1beta2
+kind: IntegrationTestScenario
+metadata:
+  name: boring-builds-poc-odh-l3-report
+  namespace: open-data-hub-tenant
+  labels:
+    test.appstudio.openshift.io/optional: "true"
+spec:
+  application: boring-builds-poc
+  contexts:
+    - name: component_poc-ai-hub-operator
+  resolverRef:
+    resolver: git
+    resourceKind: pipelinerun
+    params:
+      - name: url
+        value: https://github.com/AjayJagan/model-registry-operator
+      - name: revision
+        value: a08173cc3b4cddcda94e2344c08739b94eda511b
+      - name: pathInRepo
+        value: ci/boring-builds-poc/l3-pipelinerun.yaml
+  params:
+    - name: hcp-cluster-profile
+      value: aws-konflux-prod
+    - name: hcp-management-cluster
+      value: hosted-mgmt2
+    - name: hcp-releases
+      value: '{"latest":{"release":{"channel":"stable","version":"4.21","architecture":"multi"}}}'
