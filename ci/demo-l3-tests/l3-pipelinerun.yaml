@@ -669,6 +669,13 @@ spec:
                 fi
               fi
             done
+            if [[ -s "$(workspaces.test-reports.path)/core-tck/results.json" ]]; then
+              jq -c '
+                .cases[]? | .name as $case | .checks[]?
+                | select(.status == "fail" or .status == "failed" or .status == "error")
+                | {case: $case, id, kind, namespace, name, field, message}
+              ' "$(workspaces.test-reports.path)/core-tck/results.json"
+            fi
             # Report counts in Tekton logs. Keep detailed diagnostic files on the run workspace.
             for report in "$DIAGNOSTICS_DIR"/*.xml; do
               [[ -f "$report" ]] || continue
