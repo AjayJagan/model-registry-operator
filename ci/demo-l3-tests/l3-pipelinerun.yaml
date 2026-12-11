@@ -386,6 +386,23 @@ spec:
             odh-platform-tools module deploy --config-dir "$CONFIG_DIR" --instance "$FIXTURE" \
               --namespace "$MODULE_NAMESPACE" --nudge-file "$NUDGE_FILE" --related-images-file "$IMAGE_NAMES" \
               --platform-version "$PLATFORM_VERSION" --wait --wait-timeout 5m --timeout 10m
+        - name: wait-for-aihub-ready
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            instance=aihubs.components.platform.opendatahub.io/default-aihub
+            if ! oc wait --for=condition=Ready --timeout=5m "$instance"; then
+              oc get "$instance" -o json | jq '{generation: .metadata.generation, status: .status}'
+              exit 1
+            fi
     - name: core-tck
       timeout: 10m
       runAfter:
