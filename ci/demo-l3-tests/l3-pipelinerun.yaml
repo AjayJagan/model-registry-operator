@@ -311,11 +311,7 @@ spec:
           type: string
         - name: module-fixture-path
           type: string
-        - name: related-images-template-path
-          type: string
         - name: shift-left-fixture-path
-          type: string
-        - name: nudge-file
           type: string
         - name: module-namespace
           type: string
@@ -324,8 +320,6 @@ spec:
         - name: platform-version
           type: string
         - name: operator-image
-          type: string
-        - name: operator-image-key
           type: string
         workspaces:
         - name: source
@@ -369,16 +363,10 @@ spec:
             value: $(params.module-fixture-path)
           - name: MODULE_NAMESPACE
             value: $(params.module-namespace)
-          - name: NUDGE_FILE
-            value: $(params.nudge-file)
-          - name: IMAGE_NAMES
-            value: $(params.related-images-template-path)
           - name: PLATFORM_VERSION
             value: $(params.platform-version)
           - name: OPERATOR_IMAGE
             value: $(params.operator-image)
-          - name: OPERATOR_IMAGE_KEY
-            value: $(params.operator-image-key)
           - name: KUBECONFIG
             value: /hcp/kubeconfig
           script: |
