@@ -202,14 +202,21 @@ spec:
             test -r "$DEFINITION" && test -r "$FIXTURE" && test -r "$NUDGE_FILE" && test -r "$IMAGE_NAMES"
             grep -Fq '{{RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE}}' "$DEFINITION"
 
-            # Resolve operand images from the candidate checkout nudge file.
+            # Older Snapshots can predate the controller key declaration in the names file.
+            # The definition above still declares the controller image token.
             awk '$1 == "-" && $2 == "name:" { print $3 }' "$IMAGE_NAMES" |
               jq -Rn '[inputs] | select(length > 0)' > "$IMAGE_NAMES.names"
-            jq -e --slurpfile names "$IMAGE_NAMES.names" '
-              . as $pins | {relatedImages: [$names[0][] | {name: ., value: $pins[.]}]}
+            jq -e --slurpfile names "$IMAGE_NAMES.names" --arg image "$image" '
+              (. + {RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE: $image}) as $pins
+              | select($names[0] | length == (unique | length))
+              | ($names[0] + ["RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE"] | unique) as $declared
+              | {relatedImages: [$declared[] | {name: ., value: $pins[.]}]}
               | select(all(.relatedImages[]; .value | type == "string"))
               | select(all(.relatedImages[]; .value | test("^[^[:space:]@]+@sha256:[a-f0-9]{64}$")))
             ' "$NUDGE_FILE" > "$(dirname "$DEFINITION")/.resolved-related-images.yaml"
+
+            jq -e '.relatedImages | map({key: .name, value: .value}) | from_entries' \
+              "$(dirname "$DEFINITION")/.resolved-related-images.yaml" > "$(dirname "$DEFINITION")/.resolved-nudge.json"
 
             printf '%s' "$image" > "$(results.operator-image.path)"
             printf '%s' 'RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE' > "$(results.operator-image-key.path)"
@@ -231,7 +238,7 @@ spec:
             [[ $(cat "$(results.run-l3.path)") == true ]] || exit 0
             cd "$SOURCE_DIR"
             odh-platform-tools module lint --config-dir "$CONFIG_DIR" \
-              --nudge-file "$NUDGE_FILE" --related-images-file "$IMAGE_NAMES"
+              --nudge-file "$CONFIG_DIR/.resolved-nudge.json" --related-images-file "$IMAGE_NAMES"
     - name: provision-hcp
       when:
       - input: $(tasks.prepare.results.run-l3)
@@ -277,8 +284,6 @@ spec:
         value: $(params.module-config-dir)
       - name: module-fixture-path
         value: $(params.module-fixture-path)
-      - name: related-images-template-path
-        value: $(params.related-images-template-path)
       - name: shift-left-fixture-path
         value: $(params.shift-left-fixture-path)
       - name: nudge-file
@@ -380,11 +385,10 @@ spec:
             #!/usr/bin/env bash
             set -euo pipefail
             test -s "$KUBECONFIG"
-            [[ "$OPERATOR_IMAGE_KEY" =~ ^RELATED_IMAGE_[A-Z0-9_]+$ ]]
-            export "$OPERATOR_IMAGE_KEY=$OPERATOR_IMAGE"
             cd "$SOURCE_DIR"
             odh-platform-tools module deploy --config-dir "$CONFIG_DIR" --instance "$FIXTURE" \
-              --namespace "$MODULE_NAMESPACE" --nudge-file "$NUDGE_FILE" --related-images-file "$IMAGE_NAMES" \
+              --namespace "$MODULE_NAMESPACE" --nudge-file "$CONFIG_DIR/.resolved-nudge.json" \
+              --related-images-file "$CONFIG_DIR/.resolved-related-images.yaml" \
               --platform-version "$PLATFORM_VERSION" --wait --wait-timeout 5m --timeout 10m
         - name: wait-for-aihub-ready
           image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
@@ -395,6 +399,10 @@ spec:
           env:
           - name: KUBECONFIG
             value: /hcp/kubeconfig
+          - name: OPERATOR_IMAGE
+            value: $(params.operator-image)
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
           script: |
             #!/usr/bin/env bash
             set -euo pipefail
@@ -403,6 +411,24 @@ spec:
               oc get "$instance" -o json | jq '{generation: .metadata.generation, status: .status}'
               exit 1
             fi
+            parent=$(oc -n "$MODULE_NAMESPACE" get deployment aihub-controller-manager -o json)
+            catalog_namespace=$(oc get "$instance" -o jsonpath='{.spec.applicationNamespace}')
+            test -n "$catalog_namespace"
+            child=$(oc -n "$catalog_namespace" get deployment catalog-controller-manager -o json)
+            parent_image=$(jq -er '.spec.template.spec.containers[] | select(.name == "manager") | .image' <<< "$parent")
+            parent_env=$(jq -r '.spec.template.spec.containers[] | select(.name == "manager") | [.env[]? | select(.name == "RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE") | .value] | first // ""' <<< "$parent")
+            child_image=$(jq -er '.spec.template.spec.containers[] | select(.name == "manager") | .image' <<< "$child")
+            printf 'Snapshot: %s\nParent image: %s\nParent env: %s\nCatalog image: %s\n' \
+              "$OPERATOR_IMAGE" "$parent_image" "$parent_env" "$child_image"
+            [[ "$parent_image" == "$OPERATOR_IMAGE" && "$parent_env" == "$OPERATOR_IMAGE" &&
+               "$child_image" == "$OPERATOR_IMAGE" ]]
+            selector=$(jq -er '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",") | select(length > 0)' <<< "$child")
+            oc -n "$catalog_namespace" get pods -l "$selector" -o json |
+              jq -er --arg image "$OPERATOR_IMAGE" '
+                [.items[] | select(.metadata.deletionTimestamp == null) | select(any(.spec.containers[]?; .name == "manager" and .image == $image)) | .status.containerStatuses[]?
+                 | select(.name == "manager" and .ready and (.imageID | length > 0)) | .imageID]
+                | select(length > 0) | .[] | "Catalog runtime imageID: " + .
+              '
     - name: core-tck
       timeout: 10m
       runAfter:
@@ -476,9 +502,7 @@ spec:
             #!/usr/bin/env bash
             set -euo pipefail
             test -s "$KUBECONFIG"
-            [[ "$OPERATOR_IMAGE_KEY" =~ ^RELATED_IMAGE_[A-Z0-9_]+$ ]]
             mkdir -p "$REPORT_DIR/diagnostics"
-            export "$OPERATOR_IMAGE_KEY=$OPERATOR_IMAGE"
             odh-platform-tools module test \
               --config "$MODULE_DEFINITION" --related-images-file "$RESOLVED_IMAGES" \
               --namespace "$MODULE_NAMESPACE" \
