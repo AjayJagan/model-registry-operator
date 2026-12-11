@@ -1,0 +1,47 @@
+# Trigger this optional scenario explicitly against the selected PoC Snapshot.
+apiVersion: appstudio.redhat.com/v1beta2
+kind: IntegrationTestScenario
+metadata:
+  name: "boring-builds-poc-l3-fresh-install"
+  namespace: "open-data-hub-tenant"
+  labels:
+    test.appstudio.openshift.io/optional: "true"
+spec:
+  application: "boring-builds-poc"
+  contexts:
+    - name: disabled
+  resolverRef:
+    resolver: git
+    resourceKind: pipelinerun
+    params:
+      - name: url
+        value: https://github.com/AjayJagan/model-registry-operator
+      - name: revision
+        value: "58be8d8b664dfae41dafd3ad91e8d8682fd6918a"
+      - name: pathInRepo
+        value: "ci/boring-builds-poc/l3-fresh-install-pipelinerun.yaml"
+  params:
+    - name: module-component
+      value: "poc-ai-hub-operator"
+    - name: module-config-dir
+      value: "l3"
+    - name: target-branch
+      value: "boring-builds-poc"
+    - name: module-definition-path
+      value: "l3/module.yaml"
+    - name: module-fixture-path
+      value: "l3/instance.yaml"
+    - name: related-images-template-path
+      value: "l3/related-images.yaml"
+    - name: shift-left-fixture-path
+      value: ""
+    - name: nudge-file
+      value: "release-nudge.yaml"
+    - name: module-namespace
+      value: "opendatahub"
+    - name: platform-tools-image
+      value: "quay.io/stobin/odh-platform-tools:0.3.0"
+    - name: platform-version
+      value: "3.7.0-ea.1"
+    - name: shift-left-image
+      value: ""
