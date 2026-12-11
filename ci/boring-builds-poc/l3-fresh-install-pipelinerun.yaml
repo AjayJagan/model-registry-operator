@@ -23,14 +23,6 @@ spec:
         resources:
           requests:
             storage: 1Gi
-  - name: test-reports
-    volumeClaimTemplate:
-      spec:
-        accessModes:
-        - ReadWriteOnce
-        resources:
-          requests:
-            storage: 1Gi
   - name: diagnostics
     emptyDir:
       sizeLimit: 256Mi
@@ -73,7 +65,6 @@ spec:
       default: ''
     workspaces:
     - name: source
-    - name: test-reports
     - name: diagnostics
     tasks:
     - name: prepare
@@ -198,7 +189,7 @@ spec:
             [[ "$image" =~ ^quay[.]io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@sha256:[0-9a-f]{64}$ ]]
             [[ "$revision" == "$(cat "$(results.pr-revision.path)")" ]]
             printf 'Snapshot %s candidate %s at %s\n' "$SNAPSHOT_NAME" "$image" "$revision"
-            mkdir -p "$SOURCE_DIR"
+            mkdir -p "$SOURCE_DIR" "$(workspaces.source.path)/reports"
             cd "$SOURCE_DIR"
             git init -q .
             git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator "$revision"
@@ -442,6 +433,7 @@ spec:
               --namespace "$MODULE_NAMESPACE" --nudge-file "$NUDGE_FILE" --related-images-file "$IMAGE_NAMES" \
               --platform-version "$PLATFORM_VERSION" --wait --wait-timeout 5m --timeout 10m
     - name: core-tck
+      timeout: 10m
       runAfter:
       - deploy-module
       when:
@@ -469,8 +461,6 @@ spec:
       workspaces:
       - name: source
         workspace: source
-      - name: test-reports
-        workspace: test-reports
       taskSpec:
         params:
         - name: credentials-secret
@@ -487,8 +477,6 @@ spec:
             secretName: $(params.credentials-secret)
         workspaces:
         - name: source
-          readOnly: true
-        - name: test-reports
         steps:
         - name: run-core-tck
           image: $(params.platform-tools-image)
@@ -506,7 +494,7 @@ spec:
           - name: OPERATOR_IMAGE_KEY
             value: $(params.operator-image-key)
           - name: REPORT_DIR
-            value: $(workspaces.test-reports.path)/core-tck
+            value: $(workspaces.source.path)/reports/core-tck
           - name: MODULE_NAMESPACE
             value: $(params.module-namespace)
           - name: PLATFORM_VERSION
@@ -527,6 +515,7 @@ spec:
               --expected-platform-type OpenDataHub \
               --diagnostics-dir "$REPORT_DIR/diagnostics" \
               --junit-output "$REPORT_DIR/junit.xml" \
+              --timeout 5m \
               --output json > "$REPORT_DIR/results.json"
     - name: shift-left
       runAfter:
@@ -553,7 +542,8 @@ spec:
         value: $(params.module-namespace)
       workspaces:
       - name: test-reports
-        workspace: test-reports
+        workspace: source
+        subPath: reports
       taskSpec:
         params:
         - name: credentials-secret
@@ -579,6 +569,8 @@ spec:
             value: /hcp/kubeconfig
           - name: SNAPSHOT
             value: $(params.SNAPSHOT)
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
           - name: ARTIFACT_DIR
             value: $(workspaces.test-reports.path)/shift-left
     finally:
@@ -613,9 +605,12 @@ spec:
         value: $(params.platform-tools-image)
       - name: deploy-status
         value: $(tasks.deploy-module.status)
+      - name: module-namespace
+        value: $(params.module-namespace)
       workspaces:
       - name: test-reports
-        workspace: test-reports
+        workspace: source
+        subPath: reports
       - name: diagnostics
         workspace: diagnostics
       taskSpec:
@@ -644,9 +639,9 @@ spec:
           type: string
         - name: deploy-status
           type: string
+        - name: module-namespace
+          type: string
         workspaces:
-        - name: basic-auth
-          optional: true
         - name: test-reports
           readOnly: true
         - name: diagnostics
@@ -656,6 +651,52 @@ spec:
             secretName: $(params.credentials-secret)
             optional: true
         steps:
+        - name: capture-aihub-rollout
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          onError: continue
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: DEPLOY_STATUS
+            value: $(params.deploy-status)
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ "$DEPLOY_STATUS" == Failed ]] || exit 0
+            test -s "$KUBECONFIG"
+            target=aihub-controller-manager
+            label="control-plane=$target"
+            guest() { oc --request-timeout=8s -n "$MODULE_NAMESPACE" "$@"; }
+
+            echo "Deployment conditions"
+            guest get deploy "$target" -o json |
+              jq '{generation:.metadata.generation,observedGeneration:.status.observedGeneration,replicas:.status.replicas,availableReplicas:.status.availableReplicas,containers:[.spec.template.spec.containers[]?|{name,image}],imagePullSecrets:[.spec.template.spec.imagePullSecrets[]?.name],conditions:.status.conditions}' || true
+            echo "ReplicaSet conditions"
+            guest get rs -l "$label" -o json |
+              jq '[.items[]|{name:.metadata.name,replicas:.status.replicas,availableReplicas:.status.availableReplicas,conditions:.status.conditions}]' || true
+            echo "Metrics serving certificate"
+            guest get secret aihub-controller-manager-metrics-tls -o name || true
+            echo "Controller pod states"
+            pods=$(guest get pods -l "$label" -o json) || exit 0
+            jq '[.items[]|{name:.metadata.name,phase:.status.phase,conditions:.status.conditions,containers:((.status.initContainerStatuses // [])+(.status.containerStatuses // [])|map({name,ready,restartCount,state,lastState}))}]' <<< "$pods"
+            echo "Rollout events"
+            guest get events -o json |
+              jq --arg name "$target" '[.items[]|select(.involvedObject.name== $name or (.involvedObject.name // "" | startswith($name+"-")))|{object:.involvedObject.name,reason,message,count}] | .[-25:]' || true
+            while IFS= read -r pod; do
+              [[ -n "$pod" ]] || continue
+              printf 'Controller logs from %s\n' "$pod"
+              guest logs "$pod" -c manager --tail=35 --limit-bytes=8192 || true
+              if jq -e --arg pod "$pod" 'any(.items[]; .metadata.name==$pod and any(.status.containerStatuses[]?; .name=="manager" and .restartCount>0))' <<< "$pods" >/dev/null; then
+                printf 'Previous controller logs from %s\n' "$pod"
+                guest logs "$pod" -c manager --previous --tail=35 --limit-bytes=8192 || true
+              fi
+            done < <(jq -r '[.items[].metadata.name] | .[-2:][]' <<< "$pods")
         - name: stage-l3-reports
           image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
           onError: continue
