@@ -1,0 +1,8 @@
+{
+  "RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE": "quay.io/ajaganat/model-registry@sha256:236e7c6140a3c5b561bb0d8ca26587467b04b4d43f90cad3d6e80701212b2bda",
+  "RELATED_IMAGE_POSTGRESQL_16_IMAGE": "quay.io/sclorg/postgresql-16-c10s@sha256:1da798a4228d2ebe7ec7237501c75fcd6f84d3ef1a75e23d147b6d629c78ccf2",
+  "RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE": "quay.io/opendatahub/odh-kube-rbac-proxy@sha256:da1cfeffc4c8a59d840614cd640a2ed93d7146cbc4de9a1c803e61c8620ba339",
+  "RELATED_IMAGE_ODH_MODEL_METADATA_COLLECTION_IMAGE": "quay.io/opendatahub/odh-model-metadata-collection@sha256:ffbaaf3c4e61c8eefaa9ff0be8835f154c502ebc07c19b0a86edf03bdcd4d351",
+  "RELATED_IMAGE_ODH_MODEL_PERFORMANCE_DATA_IMAGE": "quay.io/opendatahub/odh-model-metadata-collection@sha256:ffbaaf3c4e61c8eefaa9ff0be8835f154c502ebc07c19b0a86edf03bdcd4d351",
+  "RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE": "quay.io/ajaganat/model-registry-job-async-upload@sha256:bdbda8261cb7b7a3576f09c48a9ea574bb1ab1b3de3bc52bd4db434d24c7cfee"
+}

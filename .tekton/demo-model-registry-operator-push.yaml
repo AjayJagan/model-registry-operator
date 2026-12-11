@@ -1,0 +1,43 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: demo-model-registry-operator-on-push
+  namespace: open-data-hub-tenant
+  annotations:
+    build.appstudio.openshift.io/repo: https://github.com/AjayJagan/model-registry-operator?rev={{revision}}
+    build.appstudio.redhat.com/commit_sha: '{{revision}}'
+    build.appstudio.redhat.com/target_branch: '{{target_branch}}'
+    pipelinesascode.tekton.dev/max-keep-runs: "3"
+    pipelinesascode.tekton.dev/on-cel-expression: >-
+      event == "push" && target_branch == "demo-l3-tests"
+  labels:
+    appstudio.openshift.io/application: boring-builds-demo
+    appstudio.openshift.io/component: demo-model-registry-operator
+    pipelines.appstudio.openshift.io/type: build
+spec:
+  params:
+    - name: git-url
+      value: '{{source_url}}'
+    - name: revision
+      value: '{{revision}}'
+    - name: output-image
+      value: quay.io/ajaganat/model-registry-operator:demo-l3-{{revision}}
+    - name: dockerfile
+      value: Dockerfile
+    - name: path-context
+      value: .
+  pipelineRef:
+    resolver: bundles
+    params:
+      - name: bundle
+        value: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:879e061019ce9dd78334f19f706f1dd6b6bd9ef67343eeeff5da1cb4d022ecc8
+      - name: name
+        value: docker-build-oci-ta
+      - name: kind
+        value: pipeline
+  taskRunTemplate:
+    serviceAccountName: build-pipeline-demo-model-registry-operator
+  workspaces:
+    - name: git-auth
+      secret:
+        secretName: '{{ git_auth_secret }}'

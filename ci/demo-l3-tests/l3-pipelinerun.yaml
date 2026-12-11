@@ -1,0 +1,819 @@
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  generateName: boring-builds-demo-l3-fresh-install-
+  annotations:
+    tekton.dev/auto-cleanup-pvc: 'true'
+  labels:
+    appstudio.openshift.io/application: boring-builds-demo
+    pipelines.appstudio.openshift.io/type: test
+spec:
+  timeouts:
+    pipeline: 4h
+    tasks: 3h41m
+    finally: 18m
+  taskRunTemplate:
+    serviceAccountName: konflux-integration-runner
+  workspaces:
+  - name: source
+    volumeClaimTemplate:
+      spec:
+        accessModes:
+        - ReadWriteOnce
+        resources:
+          requests:
+            storage: 1Gi
+  - name: diagnostics
+    emptyDir:
+      sizeLimit: 256Mi
+  pipelineSpec:
+    params:
+    - name: SNAPSHOT
+      type: string
+    - name: module-component
+      type: string
+    - name: module-config-dir
+      type: string
+      default: l3
+    - name: target-branch
+      type: string
+    - name: module-definition-path
+      type: string
+    - name: module-fixture-path
+      type: string
+      default: ''
+    - name: related-images-template-path
+      type: string
+    - name: shift-left-fixture-path
+      type: string
+      default: ''
+    - name: nudge-file
+      type: string
+    - name: module-namespace
+      type: string
+    - name: platform-tools-image
+      type: string
+      default: quay.io/stobin/odh-platform-tools:0.3.0
+    - name: platform-version
+      type: string
+      default: 3.7.0-ea.1
+    - name: ocp-version
+      type: string
+      default: '4.21'
+    - name: shift-left-image
+      type: string
+      default: ''
+    workspaces:
+    - name: source
+    - name: diagnostics
+    tasks:
+    - name: prepare
+      params:
+      - name: SNAPSHOT
+        value: $(params.SNAPSHOT)
+      - name: module-component
+        value: $(params.module-component)
+      - name: module-config-dir
+        value: $(params.module-config-dir)
+      - name: target-branch
+        value: $(params.target-branch)
+      - name: module-definition-path
+        value: $(params.module-definition-path)
+      - name: module-fixture-path
+        value: $(params.module-fixture-path)
+      - name: related-images-template-path
+        value: $(params.related-images-template-path)
+      - name: shift-left-fixture-path
+        value: $(params.shift-left-fixture-path)
+      - name: nudge-file
+        value: $(params.nudge-file)
+      - name: module-namespace
+        value: $(params.module-namespace)
+      - name: platform-version
+        value: $(params.platform-version)
+      - name: shift-left-image
+        value: $(params.shift-left-image)
+      - name: platform-tools-image
+        value: $(params.platform-tools-image)
+      workspaces:
+      - name: source
+        workspace: source
+      taskSpec:
+        params:
+        - name: SNAPSHOT
+          type: string
+        - name: module-component
+          type: string
+        - name: module-config-dir
+          type: string
+        - name: target-branch
+          type: string
+        - name: module-definition-path
+          type: string
+        - name: module-fixture-path
+          type: string
+        - name: related-images-template-path
+          type: string
+        - name: shift-left-fixture-path
+          type: string
+        - name: nudge-file
+          type: string
+        - name: module-namespace
+          type: string
+        - name: platform-version
+          type: string
+        - name: shift-left-image
+          type: string
+        - name: platform-tools-image
+          type: string
+        workspaces:
+        - name: source
+        results:
+        - name: run-l3
+        - name: operator-image
+        - name: operator-image-key
+        - name: pr-number
+        - name: pr-author
+        - name: pr-revision
+        steps:
+        - name: validate-snapshot-and-checkout
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          env:
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+          - name: COMPONENT
+            value: $(params.module-component)
+          - name: TARGET_BRANCH
+            value: $(params.target-branch)
+          - name: SOURCE_DIR
+            value: $(workspaces.source.path)/repo
+          - name: DEFINITION
+            value: $(params.module-definition-path)
+          - name: FIXTURE
+            value: $(params.module-fixture-path)
+          - name: NUDGE_FILE
+            value: $(params.nudge-file)
+          - name: IMAGE_NAMES
+            value: $(params.related-images-template-path)
+          - name: SNAPSHOT_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.labels['appstudio.openshift.io/snapshot']
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            metadata=$(oc -n open-data-hub-tenant --request-timeout=20s get snapshot "$SNAPSHOT_NAME" -o json)
+            printf '%s' false > "$(results.run-l3.path)"
+
+            if ! jq -e --arg component "$COMPONENT" --arg branch "$TARGET_BRANCH" '
+              .spec.application == "boring-builds-demo"
+              and .metadata.labels["appstudio.openshift.io/component"] == $component
+              and .metadata.labels["pac.test.appstudio.openshift.io/event-type"] == "pull_request"
+              and ((.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "")
+                   | ltrimstr("refs/heads/")) == $branch
+            ' <<< "$metadata" >/dev/null; then
+              echo "Skipping Snapshot outside the demo operator pull request scope."
+              exit 0
+            fi
+            jq -jer '.metadata.labels["pac.test.appstudio.openshift.io/pull-request"] | select(test("^[1-9][0-9]*$"))' \
+              <<< "$metadata" > "$(results.pr-number.path)"
+            jq -jr '.metadata.annotations["pac.test.appstudio.openshift.io/sender"] // ""' \
+              <<< "$metadata" > "$(results.pr-author.path)"
+            jq -jer '.metadata.annotations["pac.test.appstudio.openshift.io/sha"] | select(test("^[0-9a-f]{40}$"))' \
+              <<< "$metadata" > "$(results.pr-revision.path)"
+            entry=$(jq -ce --arg component "$COMPONENT" '
+              select(.application == "boring-builds-demo")
+              | [.components[] | select(.name == $component)]
+              | if length == 1 then .[0] else error("Expected one candidate Component") end
+            ' <<< "$SNAPSHOT")
+            source=$(jq -er '.source.git.url' <<< "$entry")
+            revision=$(jq -er '.source.git.revision | select(test("^[0-9a-f]{40}$"))' <<< "$entry")
+            image=$(jq -er '.containerImage' <<< "$entry")
+            [[ ${source%.git} == https://github.com/AjayJagan/model-registry-operator ]]
+            [[ "$image" =~ ^quay[.]io/ajaganat/model-registry-operator@sha256:[0-9a-f]{64}$ ]]
+            [[ "$revision" == "$(cat "$(results.pr-revision.path)")" ]]
+            printf 'Snapshot %s candidate %s at %s\n' "$SNAPSHOT_NAME" "$image" "$revision"
+            mkdir -p "$SOURCE_DIR" "$(workspaces.source.path)/reports"
+            cd "$SOURCE_DIR"
+            git init -q .
+            git fetch -q --depth=1 https://github.com/AjayJagan/model-registry-operator "$revision"
+            git checkout -q --detach FETCH_HEAD
+            [[ $(git rev-parse HEAD) == "$revision" ]]
+            test -r "$DEFINITION" && test -r "$FIXTURE" && test -r "$NUDGE_FILE" && test -r "$IMAGE_NAMES"
+            grep -Fq '{{RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE}}' "$DEFINITION"
+
+            # Resolve operand images from the candidate checkout nudge file.
+            awk '$1 == "-" && $2 == "name:" { print $3 }' "$IMAGE_NAMES" |
+              jq -Rn '[inputs] | select(length > 0)' > "$IMAGE_NAMES.names"
+            jq -e --slurpfile names "$IMAGE_NAMES.names" '
+              . as $pins | {relatedImages: [$names[0][] | {name: ., value: $pins[.]}]}
+              | select(all(.relatedImages[]; .value | type == "string"))
+              | select(all(.relatedImages[]; .value | test("^[^[:space:]@]+@sha256:[a-f0-9]{64}$")))
+            ' "$NUDGE_FILE" > "$(dirname "$DEFINITION")/.resolved-related-images.yaml"
+
+            printf '%s' "$image" > "$(results.operator-image.path)"
+            printf '%s' 'RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE' > "$(results.operator-image-key.path)"
+            printf '%s' true > "$(results.run-l3.path)"
+        - name: lint-candidate
+          image: $(params.platform-tools-image)
+          env:
+          - name: SOURCE_DIR
+            value: $(workspaces.source.path)/repo
+          - name: CONFIG_DIR
+            value: $(params.module-config-dir)
+          - name: NUDGE_FILE
+            value: $(params.nudge-file)
+          - name: IMAGE_NAMES
+            value: $(params.related-images-template-path)
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ $(cat "$(results.run-l3.path)") == true ]] || exit 0
+            cd "$SOURCE_DIR"
+            odh-platform-tools module lint --config-dir "$CONFIG_DIR" \
+              --nudge-file "$NUDGE_FILE" --related-images-file "$IMAGE_NAMES"
+    - name: provision-hcp
+      when:
+      - input: $(tasks.prepare.results.run-l3)
+        operator: in
+        values:
+        - 'true'
+      taskRef:
+        resolver: git
+        params:
+        - name: url
+          value: https://github.com/openshift/konflux-tasks
+        - name: revision
+          value: 9751a2028f2b3b88e4204d5c42de8eda4ebb466f
+        - name: pathInRepo
+          value: tasks/provision-ephemeral-cluster/0.1/provision-ephemeral-cluster.yaml
+      params:
+      - name: ownerName
+        value: $(context.pipelineRun.name)
+      - name: ownerUid
+        value: $(context.pipelineRun.uid)
+      - name: workflow
+        value: hypershift-hostedcluster-workflow
+      - name: clusterProfile
+        value: aws-konflux-prod
+      - name: releases
+        value: '{"latest":{"release":{"channel":"stable","version":"$(params.ocp-version)","architecture":"multi"}}}'
+      - name: timeout
+        value: 1h
+      - name: env
+        value: '{"COMPUTE_NODE_TYPE":"m5.2xlarge","HYPERSHIFT_NODE_COUNT":"3","HOSTED_MANAGEMENT_CLUSTER":"hosted-mgmt2"}'
+    - name: deploy-module
+      when:
+      - input: $(tasks.prepare.results.run-l3)
+        operator: in
+        values:
+        - 'true'
+      params:
+      - name: credentials-secret
+        value: $(tasks.provision-hcp.results.secretRef)
+      - name: module-definition-path
+        value: $(params.module-definition-path)
+      - name: module-config-dir
+        value: $(params.module-config-dir)
+      - name: module-fixture-path
+        value: $(params.module-fixture-path)
+      - name: related-images-template-path
+        value: $(params.related-images-template-path)
+      - name: shift-left-fixture-path
+        value: $(params.shift-left-fixture-path)
+      - name: nudge-file
+        value: $(params.nudge-file)
+      - name: module-namespace
+        value: $(params.module-namespace)
+      - name: platform-tools-image
+        value: $(params.platform-tools-image)
+      - name: platform-version
+        value: $(params.platform-version)
+      - name: operator-image
+        value: $(tasks.prepare.results.operator-image)
+      - name: operator-image-key
+        value: $(tasks.prepare.results.operator-image-key)
+      workspaces:
+      - name: source
+        workspace: source
+      taskSpec:
+        params:
+        - name: credentials-secret
+          type: string
+        - name: module-definition-path
+          type: string
+        - name: module-config-dir
+          type: string
+        - name: module-fixture-path
+          type: string
+        - name: related-images-template-path
+          type: string
+        - name: shift-left-fixture-path
+          type: string
+        - name: nudge-file
+          type: string
+        - name: module-namespace
+          type: string
+        - name: platform-tools-image
+          type: string
+        - name: platform-version
+          type: string
+        - name: operator-image
+          type: string
+        - name: operator-image-key
+          type: string
+        workspaces:
+        - name: source
+          readOnly: true
+        volumes:
+        - name: hcp-credentials
+          secret:
+            secretName: $(params.credentials-secret)
+        steps:
+        - name: prepare-module-namespace
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
+          script: |+
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test -s "$KUBECONFIG"
+            if ! oc get namespace "$MODULE_NAMESPACE" -o name; then
+              oc create namespace "$MODULE_NAMESPACE"
+            fi
+
+        - name: deploy-aihub
+          image: $(params.platform-tools-image)
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: SOURCE_DIR
+            value: $(workspaces.source.path)/repo
+          - name: CONFIG_DIR
+            value: $(params.module-config-dir)
+          - name: FIXTURE
+            value: $(params.module-fixture-path)
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
+          - name: NUDGE_FILE
+            value: $(params.nudge-file)
+          - name: IMAGE_NAMES
+            value: $(params.related-images-template-path)
+          - name: PLATFORM_VERSION
+            value: $(params.platform-version)
+          - name: OPERATOR_IMAGE
+            value: $(params.operator-image)
+          - name: OPERATOR_IMAGE_KEY
+            value: $(params.operator-image-key)
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test -s "$KUBECONFIG"
+            [[ "$OPERATOR_IMAGE_KEY" =~ ^RELATED_IMAGE_[A-Z0-9_]+$ ]]
+            export "$OPERATOR_IMAGE_KEY=$OPERATOR_IMAGE"
+            cd "$SOURCE_DIR"
+            odh-platform-tools module deploy --config-dir "$CONFIG_DIR" --instance "$FIXTURE" \
+              --namespace "$MODULE_NAMESPACE" --nudge-file "$NUDGE_FILE" --related-images-file "$IMAGE_NAMES" \
+              --platform-version "$PLATFORM_VERSION" --wait --wait-timeout 5m --timeout 10m
+    - name: core-tck
+      timeout: 10m
+      runAfter:
+      - deploy-module
+      when:
+      - input: $(tasks.prepare.results.run-l3)
+        operator: in
+        values:
+        - 'true'
+      params:
+      - name: credentials-secret
+        value: $(tasks.provision-hcp.results.secretRef)
+      - name: module-definition-path
+        value: $(params.module-definition-path)
+      - name: module-config-dir
+        value: $(params.module-config-dir)
+      - name: operator-image
+        value: $(tasks.prepare.results.operator-image)
+      - name: operator-image-key
+        value: $(tasks.prepare.results.operator-image-key)
+      - name: module-namespace
+        value: $(params.module-namespace)
+      - name: platform-tools-image
+        value: $(params.platform-tools-image)
+      - name: platform-version
+        value: $(params.platform-version)
+      workspaces:
+      - name: source
+        workspace: source
+      taskSpec:
+        params:
+        - name: credentials-secret
+        - name: module-definition-path
+        - name: module-config-dir
+        - name: operator-image
+        - name: operator-image-key
+        - name: module-namespace
+        - name: platform-tools-image
+        - name: platform-version
+        volumes:
+        - name: hcp-credentials
+          secret:
+            secretName: $(params.credentials-secret)
+        workspaces:
+        - name: source
+        steps:
+        - name: run-core-tck
+          image: $(params.platform-tools-image)
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          - name: MODULE_DEFINITION
+            value: $(workspaces.source.path)/repo/$(params.module-definition-path)
+          - name: OPERATOR_IMAGE
+            value: $(params.operator-image)
+          - name: OPERATOR_IMAGE_KEY
+            value: $(params.operator-image-key)
+          - name: REPORT_DIR
+            value: $(workspaces.source.path)/reports/core-tck
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
+          - name: PLATFORM_VERSION
+            value: $(params.platform-version)
+          - name: RESOLVED_IMAGES
+            value: $(workspaces.source.path)/repo/$(params.module-config-dir)/.resolved-related-images.yaml
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test -s "$KUBECONFIG"
+            [[ "$OPERATOR_IMAGE_KEY" =~ ^RELATED_IMAGE_[A-Z0-9_]+$ ]]
+            mkdir -p "$REPORT_DIR/diagnostics"
+            export "$OPERATOR_IMAGE_KEY=$OPERATOR_IMAGE"
+            odh-platform-tools module test \
+              --config "$MODULE_DEFINITION" --related-images-file "$RESOLVED_IMAGES" \
+              --namespace "$MODULE_NAMESPACE" \
+              --expected-platform-version "$PLATFORM_VERSION" \
+              --expected-platform-type OpenDataHub \
+              --diagnostics-dir "$REPORT_DIR/diagnostics" \
+              --junit-output "$REPORT_DIR/junit.xml" \
+              --timeout 5m \
+              --output json > "$REPORT_DIR/results.json"
+    - name: shift-left
+      runAfter:
+      - core-tck
+      when:
+      - input: $(tasks.prepare.results.run-l3)
+        operator: in
+        values:
+        - 'true'
+      - input: $(params.shift-left-image)
+        operator: notin
+        values:
+        - ''
+      params:
+      - name: credentials-secret
+        value: $(tasks.provision-hcp.results.secretRef)
+      - name: SNAPSHOT
+        value: $(params.SNAPSHOT)
+      - name: shift-left-image
+        value: $(params.shift-left-image)
+      - name: shift-left-fixture-path
+        value: $(params.shift-left-fixture-path)
+      - name: module-namespace
+        value: $(params.module-namespace)
+      workspaces:
+      - name: test-reports
+        workspace: source
+        subPath: reports
+      taskSpec:
+        params:
+        - name: credentials-secret
+        - name: SNAPSHOT
+        - name: shift-left-image
+        - name: shift-left-fixture-path
+        - name: module-namespace
+        volumes:
+        - name: hcp-credentials
+          secret:
+            secretName: $(params.credentials-secret)
+        workspaces:
+        - name: test-reports
+        steps:
+        - name: run-shift-left
+          image: $(params.shift-left-image)
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          - name: SNAPSHOT
+            value: $(params.SNAPSHOT)
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
+          - name: ARTIFACT_DIR
+            value: $(workspaces.test-reports.path)/shift-left
+    finally:
+    - name: collect-reclaim-and-report
+      when:
+      - input: $(tasks.provision-hcp.status)
+        operator: in
+        values:
+        - Succeeded
+      params:
+      - name: credentials-secret
+        value: $(tasks.provision-hcp.results.secretRef)
+      - name: claim
+        value: $(tasks.provision-hcp.results.testPlatformClusterClaimName)
+      - name: claim-namespace
+        value: $(tasks.provision-hcp.results.testPlatformClusterClaimNamespace)
+      - name: owner-uid
+        value: $(context.pipelineRun.uid)
+      - name: SNAPSHOT
+        value: $(params.SNAPSHOT)
+      - name: pipeline-status
+        value: $(tasks.status)
+      - name: pr-number
+        value: $(tasks.prepare.results.pr-number)
+      - name: pr-author
+        value: $(tasks.prepare.results.pr-author)
+      - name: pr-revision
+        value: $(tasks.prepare.results.pr-revision)
+      - name: target-branch
+        value: $(params.target-branch)
+      - name: platform-tools-image
+        value: $(params.platform-tools-image)
+      - name: deploy-status
+        value: $(tasks.deploy-module.status)
+      - name: module-namespace
+        value: $(params.module-namespace)
+      workspaces:
+      - name: test-reports
+        workspace: source
+        subPath: reports
+      - name: diagnostics
+        workspace: diagnostics
+      taskSpec:
+        params:
+        - name: credentials-secret
+          type: string
+        - name: claim
+          type: string
+        - name: claim-namespace
+          type: string
+        - name: owner-uid
+          type: string
+        - name: SNAPSHOT
+          type: string
+        - name: pipeline-status
+          type: string
+        - name: pr-number
+          type: string
+        - name: pr-author
+          type: string
+        - name: pr-revision
+          type: string
+        - name: target-branch
+          type: string
+        - name: platform-tools-image
+          type: string
+        - name: deploy-status
+          type: string
+        - name: module-namespace
+          type: string
+        workspaces:
+        - name: test-reports
+          readOnly: true
+        - name: diagnostics
+        volumes:
+        - name: hcp-credentials
+          secret:
+            secretName: $(params.credentials-secret)
+            optional: true
+        steps:
+        - name: capture-aihub-rollout
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          onError: continue
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: DEPLOY_STATUS
+            value: $(params.deploy-status)
+          - name: MODULE_NAMESPACE
+            value: $(params.module-namespace)
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ "$DEPLOY_STATUS" == Failed ]] || exit 0
+            test -s "$KUBECONFIG"
+            target=aihub-controller-manager
+            label="control-plane=$target"
+            guest() { oc --request-timeout=8s -n "$MODULE_NAMESPACE" "$@"; }
+
+            echo "Deployment conditions"
+            guest get deploy "$target" -o json |
+              jq '{generation:.metadata.generation,observedGeneration:.status.observedGeneration,replicas:.status.replicas,availableReplicas:.status.availableReplicas,containers:[.spec.template.spec.containers[]?|{name,image}],imagePullSecrets:[.spec.template.spec.imagePullSecrets[]?.name],conditions:.status.conditions}' || true
+            echo "ReplicaSet conditions"
+            guest get rs -l "$label" -o json |
+              jq '[.items[]|{name:.metadata.name,replicas:.status.replicas,availableReplicas:.status.availableReplicas,conditions:.status.conditions}]' || true
+            echo "Metrics serving certificate"
+            guest get secret aihub-controller-manager-metrics-tls -o name || true
+            echo "Controller pod states"
+            pods=$(guest get pods -l "$label" -o json) || exit 0
+            jq '[.items[]|{name:.metadata.name,phase:.status.phase,conditions:.status.conditions,containers:((.status.initContainerStatuses // [])+(.status.containerStatuses // [])|map({name,ready,restartCount,state,lastState}))}]' <<< "$pods"
+            echo "Rollout events"
+            guest get events -o json |
+              jq --arg name "$target" '[.items[]|select(.involvedObject.name== $name or (.involvedObject.name // "" | startswith($name+"-")))|{object:.involvedObject.name,reason,message,count}] | .[-25:]' || true
+            while IFS= read -r pod; do
+              [[ -n "$pod" ]] || continue
+              printf 'Controller logs from %s\n' "$pod"
+              guest logs "$pod" -c manager --tail=35 --limit-bytes=8192 || true
+              if jq -e --arg pod "$pod" 'any(.items[]; .metadata.name==$pod and any(.status.containerStatuses[]?; .name=="manager" and .restartCount>0))' <<< "$pods" >/dev/null; then
+                printf 'Previous controller logs from %s\n' "$pod"
+                guest logs "$pod" -c manager --previous --tail=35 --limit-bytes=8192 || true
+              fi
+            done < <(jq -r '[.items[].metadata.name] | .[-2:][]' <<< "$pods")
+        - name: stage-l3-reports
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          onError: continue
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            DIAGNOSTICS_DIR="$(workspaces.diagnostics.path)"
+            mkdir -p "$DIAGNOSTICS_DIR"
+            for suite in core-tck shift-left; do
+              report="$(workspaces.test-reports.path)/$suite/junit.xml"
+              if [[ -f "$report" && ! -L "$report" ]] && (( $(wc -c < "$report") <= 1048576 )); then
+                if [[ $suite == core-tck ]]; then
+                  cp -- "$report" "$DIAGNOSTICS_DIR/module-tck.xml"
+                else
+                  cp -- "$report" "$DIAGNOSTICS_DIR/shift-left.xml"
+                fi
+              fi
+            done
+            # Report counts in Tekton logs. Keep detailed diagnostic files on the run workspace.
+            for report in "$DIAGNOSTICS_DIR"/*.xml; do
+              [[ -f "$report" ]] || continue
+              printf '%s: ' "${report##*/}"
+              grep -oE '(tests|failures|errors|skipped)="[0-9]+"' "$report" | head -8 | tr '
+            ' ' ' || true
+              printf '
+            '
+            done
+        - name: undeploy-aihub
+          image: $(params.platform-tools-image)
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          onError: continue
+          env:
+          - name: DEPLOY_STATUS
+            value: $(params.deploy-status)
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ "$DEPLOY_STATUS" == Succeeded || "$DEPLOY_STATUS" == Failed ]] || exit 0
+            test -s "$KUBECONFIG"
+            odh-platform-tools module undeploy modelregistry --timeout 4m
+        - name: delete-owned-claim
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          timeout: 2m
+          env:
+          - name: CLAIM
+            value: $(params.claim)
+          - name: CLAIM_NAMESPACE
+            value: $(params.claim-namespace)
+          - name: OWNER_UID
+            value: $(params.owner-uid)
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ $CLAIM_NAMESPACE == open-data-hub-tenant && -n $CLAIM ]]
+            resource=testplatformclusters.ci.openshift.org
+            claim=$(oc -n "$CLAIM_NAMESPACE" get "$resource" "$CLAIM" --ignore-not-found -o json)
+            [[ -n $claim ]] || exit 0
+            jq -e --arg uid "$OWNER_UID" 'any(.metadata.ownerReferences[]?; .uid == $uid and .kind == "PipelineRun")' <<< "$claim" >/dev/null
+            oc -n "$CLAIM_NAMESPACE" delete "$resource" "$CLAIM" --ignore-not-found --wait=false
+        - name: verify-module-cleanup
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          env:
+          - name: DEPLOY_STATUS
+            value: $(params.deploy-status)
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ "$DEPLOY_STATUS" == Succeeded || "$DEPLOY_STATUS" == Failed ]] || exit 0
+            exit_status=$(cat "$(steps.step-undeploy-aihub.exitCode.path)")
+            [[ "$exit_status" == 0 ]]
+    - name: reclaim-after-provision-failure
+      when:
+      - input: $(tasks.provision-hcp.status)
+        operator: in
+        values:
+        - Failed
+      params:
+      - name: claim-namespace
+        value: $(context.pipelineRun.namespace)
+      - name: owner-uid
+        value: $(context.pipelineRun.uid)
+      taskSpec:
+        params:
+        - name: claim-namespace
+        - name: owner-uid
+        steps:
+        - name: delete-owned-claims
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          timeout: 2m
+          env:
+          - name: CLAIM_NAMESPACE
+            value: $(params.claim-namespace)
+          - name: OWNER_UID
+            value: $(params.owner-uid)
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            [[ -n "$CLAIM_NAMESPACE" && -n "$OWNER_UID" ]]
+            resource=testplatformclusters.ci.openshift.org
+
+            # The provisioning task can create a claim before emitting results.
+            claims=$(oc -n "$CLAIM_NAMESPACE" --request-timeout=15s get "$resource" -o json |
+              jq -r --arg uid "$OWNER_UID" '
+                .items[] | select(any(.metadata.ownerReferences[]?;
+                  .kind == "PipelineRun" and .uid == $uid)) | .metadata.name
+              ')
+            while IFS= read -r claim; do
+              [[ -n "$claim" ]] || continue
+              current=$(oc -n "$CLAIM_NAMESPACE" --request-timeout=15s get "$resource" "$claim" --ignore-not-found -o json)
+              [[ -n "$current" ]] || continue
+              jq -e --arg uid "$OWNER_UID" 'any(.metadata.ownerReferences[]?;
+                .kind == "PipelineRun" and .uid == $uid)' <<< "$current" >/dev/null
+              oc -n "$CLAIM_NAMESPACE" --request-timeout=15s delete "$resource" "$claim" --ignore-not-found --wait=false
+            done <<< "$claims"
+    - name: report-without-hcp
+      when:
+      - input: $(tasks.provision-hcp.status)
+        operator: notin
+        values:
+        - Succeeded
+      - input: $(tasks.status)
+        operator: in
+        values:
+        - Failed
+      params:
+      - name: SNAPSHOT
+        value: $(params.SNAPSHOT)
+      - name: pipeline-status
+        value: $(tasks.status)
+      - name: target-branch
+        value: $(params.target-branch)
+      - name: module-component
+        value: $(params.module-component)
+      taskSpec:
+        params:
+        - name: SNAPSHOT
+          type: string
+        - name: pipeline-status
+          type: string
+        - name: target-branch
+          type: string
+        - name: module-component
+          type: string
+        steps:
+        - name: report-failure-from-trusted-snapshot
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          env:
+          - name: TARGET_BRANCH
+            value: $(params.target-branch)
+          - name: COMPONENT
+            value: $(params.module-component)
+          - name: PIPELINE_STATUS
+            value: $(params.pipeline-status)
+          - name: SNAPSHOT_NAME
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.labels['appstudio.openshift.io/snapshot']
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            printf 'Demo Snapshot %s failed before HCP became available. See Konflux task logs.\n' "$SNAPSHOT_NAME"
