@@ -198,19 +198,7 @@ spec:
             test -r "$DEFINITION" && test -r "$FIXTURE" && test -r "$NUDGE_FILE" && test -r "$IMAGE_NAMES"
             grep -Fq '{{RELATED_IMAGE_ODH_MODEL_REGISTRY_OPERATOR_IMAGE}}' "$DEFINITION"
 
-            # Keep the existing PoC release nudge file in Git. Resolve its PoC operand
-            # entries from this Snapshot in the workspace copy.
-            operand() {
-              jq -er --arg name "$1" --arg pattern "^quay[.]io/redhat-user-workloads/open-data-hub-tenant/$1@sha256:[0-9a-f]{64}$" '
-                [.components[] | select(.name == $name) | .containerImage]
-                | if length == 1 and (.[0] | test($pattern)) then .[0] else error("Missing pinned PoC operand") end
-              ' <<< "$SNAPSHOT"
-            }
-            jq -e --arg registry "$(operand poc-model-registry)" --arg async "$(operand poc-model-registry-async-upload)" '
-              .RELATED_IMAGE_ODH_MODEL_REGISTRY_IMAGE = $registry
-              | .RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE = $async
-            ' "$NUDGE_FILE" > "$NUDGE_FILE.resolved"
-            mv "$NUDGE_FILE.resolved" "$NUDGE_FILE"
+            # Resolve operand images from the candidate checkout nudge file.
             awk '$1 == "-" && $2 == "name:" { print $3 }' "$IMAGE_NAMES" |
               jq -Rn '[inputs] | select(length > 0)' > "$IMAGE_NAMES.names"
             jq -e --slurpfile names "$IMAGE_NAMES.names" '
