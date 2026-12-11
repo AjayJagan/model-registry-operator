@@ -17,7 +17,7 @@ spec:
       - name: url
         value: https://github.com/AjayJagan/model-registry-operator
       - name: revision
-        value: "58be8d8b664dfae41dafd3ad91e8d8682fd6918a"
+        value: "5199e2174464e73840408401efda73e59a28f4b6"
       - name: pathInRepo
         value: "ci/boring-builds-poc/l3-fresh-install-pipelinerun.yaml"
   params:
