@@ -607,7 +607,14 @@ spec:
                 port: 9090
             EOF
             fixture_created=true
-            oc -n "$registry_namespace" wait --for=create "deployment/$fixture" --timeout=90s
+            deadline=$((SECONDS + 90))
+            until [[ -n $(oc --request-timeout=8s -n "$registry_namespace" get deployment "$fixture" --ignore-not-found -o name) ]]; do
+              if (( SECONDS >= deadline )); then
+                echo "Timed out waiting for the test registry Deployment." >&2
+                exit 1
+              fi
+              sleep 3
+            done
             oc -n "$registry_namespace" rollout status "deployment/$fixture" --timeout=3m
             oc -n "$registry_namespace" port-forward --address 127.0.0.1 "deployment/$fixture" :8080 \
               > "$ARTIFACT_DIR/port-forward.log" 2>&1 &
