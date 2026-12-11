@@ -62,7 +62,7 @@ spec:
       default: '4.21'
     - name: shift-left-image
       type: string
-      default: ''
+      default: quay.io/konflux-ci/konflux-test@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
     workspaces:
     - name: source
     - name: diagnostics
@@ -501,6 +501,7 @@ spec:
               --timeout 5m \
               --output json > "$REPORT_DIR/results.json"
     - name: shift-left
+      timeout: 8m
       runAfter:
       - core-tck
       when:
@@ -556,6 +557,77 @@ spec:
             value: $(params.module-namespace)
           - name: ARTIFACT_DIR
             value: $(workspaces.test-reports.path)/shift-left
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            mkdir -p "$ARTIFACT_DIR"
+            forward_pid=
+            fixture_created=false
+            fixture=shift-left-model-registry
+            write_report() {
+              local result=$?
+              local failures=0
+              local failure=''
+              if [[ -n "$forward_pid" ]]; then
+                kill "$forward_pid" 2>/dev/null || true
+                wait "$forward_pid" 2>/dev/null || true
+              fi
+              if [[ "$fixture_created" == true ]]; then
+                oc -n "$registry_namespace" delete modelregistry "$fixture" --wait=true --timeout=90s || result=1
+                oc -n "$registry_namespace" delete pvc "$fixture-postgres-storage" --ignore-not-found --wait=true --timeout=60s || result=1
+              fi
+              if (( result != 0 )); then
+                failures=1
+                failure='<failure message="Model Registry create/read or fixture cleanup failed; see the task log."/>'
+                if [[ -s "$ARTIFACT_DIR/port-forward.log" ]]; then
+                  cat "$ARTIFACT_DIR/port-forward.log"
+                fi
+              fi
+              printf '<testsuite name="model-registry-functional" tests="1" failures="%s"><testcase name="create-and-read-registered-model">%s</testcase></testsuite>\n' \
+                "$failures" "$failure" > "$ARTIFACT_DIR/junit.xml"
+              exit "$result"
+            }
+            trap write_report EXIT
+            test -s "$KUBECONFIG"
+            registry_namespace=$(oc --request-timeout=10s get aihubs.components.platform.opendatahub.io/default-aihub \
+              -o jsonpath='{.spec.instancesNamespace}')
+            test -n "$registry_namespace"
+            test -z "$(oc -n "$registry_namespace" get pvc "$fixture-postgres-storage" --ignore-not-found -o name)"
+            oc -n "$registry_namespace" create -f - <<EOF
+            apiVersion: modelregistry.opendatahub.io/v1beta1
+            kind: ModelRegistry
+            metadata:
+              name: $fixture
+            spec:
+              postgres:
+                generateDeployment: true
+              rest:
+                port: 8080
+              grpc:
+                port: 9090
+            EOF
+            fixture_created=true
+            oc -n "$registry_namespace" wait --for=create "deployment/$fixture" --timeout=90s
+            oc -n "$registry_namespace" rollout status "deployment/$fixture" --timeout=3m
+            oc -n "$registry_namespace" port-forward --address 127.0.0.1 "deployment/$fixture" :8080 \
+              > "$ARTIFACT_DIR/port-forward.log" 2>&1 &
+            forward_pid=$!
+            port=
+            for attempt in {1..20}; do
+              kill -0 "$forward_pid"
+              port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 8080$/\1/p' \
+                "$ARTIFACT_DIR/port-forward.log")
+              [[ -z "$port" ]] || break
+              sleep 1
+            done
+            test -n "$port"
+            endpoint="http://127.0.0.1:$port/api/model_registry/v1alpha3/registered_models"
+            model_id=$(curl --fail-with-body --silent --show-error --max-time 30 \
+              -H 'Content-Type: application/json' -d '{"name":"l3-shift-left-model"}' "$endpoint" |
+              jq -er '.id | strings | select(length > 0)')
+            curl --fail-with-body --silent --show-error --max-time 30 "$endpoint/$model_id" |
+              jq -e --arg id "$model_id" '.id == $id and .name == "l3-shift-left-model"' >/dev/null
+            echo "Created and read registered model $model_id."
     finally:
     - name: collect-reclaim-and-report
       when:
