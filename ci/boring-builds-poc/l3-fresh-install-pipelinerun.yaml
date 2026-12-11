@@ -500,6 +500,45 @@ spec:
         workspaces:
         - name: source
         steps:
+        - name: wait-for-aihub-instance
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          timeout: 2m20s
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test -s "$KUBECONFIG"
+            deadline=$((SECONDS + 120))
+            last_instance=
+            while (( SECONDS < deadline )); do
+              if instance=$(oc --request-timeout=8s get aihubs.components.platform.opendatahub.io default-aihub -o json); then
+                last_instance=$instance
+                if jq -e '
+                  .metadata.generation as $generation
+                  | ($generation | type) == "number" and .status.observedGeneration == $generation
+                  and .status.phase == "Ready"
+                  and any(.status.conditions[]?; .type == "Ready" and .status == "True")
+                  and any(.status.conditions[]?; .type == "ProvisioningSucceeded" and .status == "True")
+                ' <<< "$instance" >/dev/null; then
+                  echo "AIHub default-aihub is ready at its current generation."
+                  exit 0
+                fi
+              fi
+              sleep 3
+            done
+            echo "Timed out waiting for AIHub default-aihub to reconcile." >&2
+            if [[ -n "$last_instance" ]]; then
+              jq '{generation: .metadata.generation, observedGeneration: .status.observedGeneration,
+                phase: .status.phase, conditions: [.status.conditions[]? | {type, status, reason}]}' \
+                <<< "$last_instance" >&2
+            fi
+            exit 1
         - name: run-core-tck
           image: $(params.platform-tools-image)
           volumeMounts:
@@ -737,7 +776,17 @@ spec:
                 fi
               fi
             done
-            # Report counts in Tekton logs. Keep detailed diagnostic files on the run workspace.
+            results="$(workspaces.test-reports.path)/core-tck/results.json"
+            if [[ -s "$results" && -f "$results" && ! -L "$results" ]] && (( $(wc -c < "$results") <= 1048576 )); then
+              jq -r '
+                (.cases // [] | .[] | .name as $case
+                  | .checks[]? | select(.status == "fail" or .status == "error")
+                  | [$case, .id, (.message // "" | .[0:400])]),
+                (.failure? | select(. != null) | ["core-tck", .category, (.message // "" | .[0:400])])
+                | @tsv
+              ' "$results" | head -25 || true
+            fi
+
             for report in "$DIAGNOSTICS_DIR"/*.xml; do
               [[ -f "$report" ]] || continue
               printf '%s: ' "${report##*/}"
