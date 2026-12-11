@@ -37,6 +37,9 @@ spec:
       default: l3
     - name: target-branch
       type: string
+    - name: pr-comment-smoke-revision
+      type: string
+      default: ''
     - name: module-definition-path
       type: string
     - name: module-fixture-path
@@ -77,6 +80,8 @@ spec:
         value: $(params.module-config-dir)
       - name: target-branch
         value: $(params.target-branch)
+      - name: pr-comment-smoke-revision
+        value: $(params.pr-comment-smoke-revision)
       - name: module-definition-path
         value: $(params.module-definition-path)
       - name: module-fixture-path
@@ -107,6 +112,8 @@ spec:
         - name: module-config-dir
           type: string
         - name: target-branch
+          type: string
+        - name: pr-comment-smoke-revision
           type: string
         - name: module-definition-path
           type: string
@@ -145,6 +152,8 @@ spec:
             value: $(params.module-component)
           - name: TARGET_BRANCH
             value: $(params.target-branch)
+          - name: PR_COMMENT_SMOKE_REVISION
+            value: $(params.pr-comment-smoke-revision)
           - name: SOURCE_DIR
             value: $(workspaces.source.path)/repo
           - name: DEFINITION
@@ -165,16 +174,30 @@ spec:
             metadata=$(oc -n open-data-hub-tenant --request-timeout=20s get snapshot "$SNAPSHOT_NAME" -o json)
             printf '%s' false > "$(results.run-l3.path)"
 
-            # The live PoC trial accepts only its dedicated Component's branch push.
-            jq -e --arg component "$COMPONENT" --arg branch "$TARGET_BRANCH" '
-              .spec.application == "boring-builds-poc"
-              and .metadata.labels["appstudio.openshift.io/component"] == $component
-              and .metadata.labels["pac.test.appstudio.openshift.io/event-type"] == "push"
-              and ((.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "")
-                   | ltrimstr("refs/heads/")) == $branch
-            ' <<< "$metadata" >/dev/null
             : > "$(results.pr-number.path)"
             : > "$(results.pr-author.path)"
+            if [[ -n "$PR_COMMENT_SMOKE_REVISION" ]]; then
+              [[ "$PR_COMMENT_SMOKE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+              event=pull_request
+            else
+              event=push
+            fi
+            if ! jq -e --arg component "$COMPONENT" --arg branch "$TARGET_BRANCH" \
+              --arg event "$event" --arg pr_revision "$PR_COMMENT_SMOKE_REVISION" '
+              .spec.application == "boring-builds-poc"
+              and .metadata.labels["appstudio.openshift.io/component"] == $component
+              and .metadata.labels["pac.test.appstudio.openshift.io/event-type"] == $event
+              and ((.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "")
+                   | ltrimstr("refs/heads/")) == $branch
+              and ($event == "push" or .metadata.annotations["pac.test.appstudio.openshift.io/sha"] == $pr_revision)
+            ' <<< "$metadata" >/dev/null; then
+              if [[ "$event" == pull_request ]]; then
+                echo "Skipping Snapshot outside the selected PoC PR commit."
+                exit 0
+              fi
+              echo "Snapshot is outside the PoC branch-push check." >&2
+              exit 1
+            fi
             jq -jer '.metadata.annotations["pac.test.appstudio.openshift.io/sha"] | select(test("^[0-9a-f]{40}$"))' \
               <<< "$metadata" > "$(results.pr-revision.path)"
             entry=$(jq -ce --arg component "$COMPONENT" '
@@ -189,6 +212,11 @@ spec:
             [[ "$image" =~ ^quay[.]io/redhat-user-workloads/open-data-hub-tenant/poc-ai-hub-operator@sha256:[0-9a-f]{64}$ ]]
             [[ "$revision" == "$(cat "$(results.pr-revision.path)")" ]]
             printf 'Snapshot %s candidate %s at %s\n' "$SNAPSHOT_NAME" "$image" "$revision"
+            if [[ "$event" == pull_request ]]; then
+              # Check Konflux PR reporting with the published controller.
+              image=quay.io/opendatahub/model-registry-operator@sha256:fe44a22823baa48c147108a666a1aea4cd6758c51b36fc88c42d1471e50b165c
+              printf 'PR comment smoke uses published controller %s\n' "$image"
+            fi
             mkdir -p "$SOURCE_DIR" "$(workspaces.source.path)/reports"
             cd "$SOURCE_DIR"
             git init -q .
@@ -358,12 +386,18 @@ spec:
             value: /hcp/kubeconfig
           - name: MODULE_NAMESPACE
             value: $(params.module-namespace)
+          - name: OPERATOR_IMAGE
+            value: $(params.operator-image)
           script: |+
             #!/usr/bin/env bash
             set -euo pipefail
             test -s "$KUBECONFIG"
             if ! oc get namespace "$MODULE_NAMESPACE" -o name; then
               oc create namespace "$MODULE_NAMESPACE"
+            fi
+
+            if [[ "$OPERATOR_IMAGE" == quay.io/opendatahub/model-registry-operator@* ]]; then
+              exit 0
             fi
 
             # Carry only the sandbox pull credentials over to the ephemeral cluster.
@@ -466,6 +500,45 @@ spec:
         workspaces:
         - name: source
         steps:
+        - name: wait-for-aihub-instance
+          image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+          timeout: 2m20s
+          volumeMounts:
+          - name: hcp-credentials
+            mountPath: /hcp
+            readOnly: true
+          env:
+          - name: KUBECONFIG
+            value: /hcp/kubeconfig
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            test -s "$KUBECONFIG"
+            deadline=$((SECONDS + 120))
+            last_instance=
+            while (( SECONDS < deadline )); do
+              if instance=$(oc --request-timeout=8s get aihubs.components.platform.opendatahub.io default-aihub -o json); then
+                last_instance=$instance
+                if jq -e '
+                  .metadata.generation as $generation
+                  | ($generation | type) == "number" and .status.observedGeneration == $generation
+                  and .status.phase == "Ready"
+                  and any(.status.conditions[]?; .type == "Ready" and .status == "True")
+                  and any(.status.conditions[]?; .type == "ProvisioningSucceeded" and .status == "True")
+                ' <<< "$instance" >/dev/null; then
+                  echo "AIHub default-aihub is ready at its current generation."
+                  exit 0
+                fi
+              fi
+              sleep 3
+            done
+            echo "Timed out waiting for AIHub default-aihub to reconcile." >&2
+            if [[ -n "$last_instance" ]]; then
+              jq '{generation: .metadata.generation, observedGeneration: .status.observedGeneration,
+                phase: .status.phase, conditions: [.status.conditions[]? | {type, status, reason}]}' \
+                <<< "$last_instance" >&2
+            fi
+            exit 1
         - name: run-core-tck
           image: $(params.platform-tools-image)
           volumeMounts:
@@ -703,7 +776,17 @@ spec:
                 fi
               fi
             done
-            # Report counts in Tekton logs. Keep detailed diagnostic files on the run workspace.
+            results="$(workspaces.test-reports.path)/core-tck/results.json"
+            if [[ -s "$results" && -f "$results" && ! -L "$results" ]] && (( $(wc -c < "$results") <= 1048576 )); then
+              jq -r '
+                (.cases // [] | .[] | .name as $case
+                  | .checks[]? | select(.status == "fail" or .status == "error")
+                  | [$case, .id, (.message // "" | .[0:400])]),
+                (.failure? | select(. != null) | ["core-tck", .category, (.message // "" | .[0:400])])
+                | @tsv
+              ' "$results" | head -25 || true
+            fi
+
             for report in "$DIAGNOSTICS_DIR"/*.xml; do
               [[ -f "$report" ]] || continue
               printf '%s: ' "${report##*/}"
