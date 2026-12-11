@@ -33,8 +33,6 @@ spec:
       value: "l3/instance.yaml"
     - name: related-images-template-path
       value: "l3/related-images.yaml"
-    - name: shift-left-fixture-path
-      value: ""
     - name: nudge-file
       value: "release-nudge.yaml"
     - name: module-namespace
@@ -43,5 +41,3 @@ spec:
       value: "quay.io/stobin/odh-platform-tools:0.3.0"
     - name: platform-version
       value: "3.7.0-ea.1"
-    - name: shift-left-image
-      value: ""
