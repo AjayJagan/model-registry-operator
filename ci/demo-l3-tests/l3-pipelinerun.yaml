@@ -169,14 +169,15 @@ spec:
                 if ! jq -e --arg component "$COMPONENT" --arg branch "$TARGET_BRANCH" '
                   .spec.application == "boring-builds-demo"
                   and .metadata.labels["appstudio.openshift.io/component"] == $component
-                  and .metadata.labels["pac.test.appstudio.openshift.io/event-type"] == "pull_request"
+                  and (.metadata.labels["pac.test.appstudio.openshift.io/event-type"]
+                       | IN("pull_request", "test-all-comment"))
                   and ((.metadata.annotations["build.appstudio.redhat.com/target_branch"] // "")
                        | ltrimstr("refs/heads/")) == $branch
                 ' <<< "$metadata" >/dev/null; then
                   echo "Skipping Snapshot outside the demo operator pull request scope."
                   jq -c --arg component "$COMPONENT" --arg branch "$TARGET_BRANCH" '
                     {expected: {application: "boring-builds-demo", component: $component,
-                                event: "pull_request", targetBranch: $branch},
+                                event: ["pull_request", "test-all-comment"], targetBranch: $branch},
                      actual: {application: .spec.application,
                               component: .metadata.labels["appstudio.openshift.io/component"],
                               event: .metadata.labels["pac.test.appstudio.openshift.io/event-type"],
