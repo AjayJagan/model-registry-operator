@@ -5,5 +5,5 @@
   "RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE": "quay.io/opendatahub/odh-kube-rbac-proxy@sha256:a04a34815269b07874f50bfa22ad271875f0ca80e5a671af180fa0e46dddd9d9",
   "RELATED_IMAGE_ODH_MODEL_METADATA_COLLECTION_IMAGE": "quay.io/opendatahub/odh-model-metadata-collection@sha256:21d5e97f9bd1c96a5f9647db886272d8bfe6cf88d736ee6390e1aae7168ee183",
   "RELATED_IMAGE_ODH_MODEL_PERFORMANCE_DATA_IMAGE": "quay.io/opendatahub/odh-model-metadata-collection@sha256:21d5e97f9bd1c96a5f9647db886272d8bfe6cf88d736ee6390e1aae7168ee183",
-  "RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE": "quay.io/ajaganat/model-registry-job-async-upload@sha256:bdbda8261cb7b7a3576f09c48a9ea574bb1ab1b3de3bc52bd4db434d24c7cfee"
+  "RELATED_IMAGE_ODH_MODEL_REGISTRY_JOB_ASYNC_UPLOAD_IMAGE": "quay.io/ajaganat/model-registry-job-async-upload@sha256:77e5a6463879f3c9c6c058039fc682d5b5e659b879ef509965559f0fc567f936"
 }
