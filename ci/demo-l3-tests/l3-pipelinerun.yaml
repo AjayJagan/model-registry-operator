@@ -750,6 +750,39 @@ spec:
                     guest logs "$pod" -c manager --previous --tail=35 --limit-bytes=8192 || true
                   fi
                 done < <(jq -r '[.items[].metadata.name] | .[-2:][]' <<< "$pods")
+            - name: gather-on-failure
+              image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
+              timeout: 5m
+              onError: continue
+              env:
+                - name: KUBECONFIG
+                  value: /hcp/kubeconfig
+                - name: PIPELINE_STATUS
+                  value: $(params.pipeline-status)
+                - name: DIAGNOSTICS_DIR
+                  value: $(workspaces.diagnostics.path)
+              volumeMounts:
+                - name: hcp-credentials
+                  mountPath: /hcp
+                  readOnly: true
+              script: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                [[ "$PIPELINE_STATUS" == Failed ]] || exit 0
+                if [[ ! -s "$KUBECONFIG" ]]; then
+                  echo "HCP credentials unavailable; see the failing task logs."
+                  exit 0
+                fi
+                if ! oc adm must-gather --timeout=4m --dest-dir="$DIAGNOSTICS_DIR/openshift" \
+                    > "$DIAGNOSTICS_DIR/must-gather.log" 2>&1; then
+                  tail -40 "$DIAGNOSTICS_DIR/must-gather.log"
+                  echo "OpenShift must-gather did not finish. Saving the available diagnostics."
+                fi
+                if [[ -d "$DIAGNOSTICS_DIR/openshift" ]] &&
+                    (( $(du -sk "$DIAGNOSTICS_DIR/openshift" | cut -f1) > 204800 )); then
+                  echo "OpenShift capture exceeds 200 MiB. Saving the collector log."
+                  rm -rf -- "$DIAGNOSTICS_DIR/openshift"
+                fi
             - name: stage-l3-reports
               image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
               onError: continue
