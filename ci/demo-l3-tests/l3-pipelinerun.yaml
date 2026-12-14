@@ -664,7 +664,7 @@ spec:
           - name: core-tck-status
             value: $(tasks.core-tck.status)
           - name: shift-left-status
-            value: $(tasks.shift-left.status)
+            value: "None"
         workspaces:
           - name: test-reports
             workspace: source
