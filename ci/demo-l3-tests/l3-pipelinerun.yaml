@@ -69,6 +69,9 @@ spec:
       - name: hosted-management-cluster
         type: string
         default: hosted-mgmt2
+      - name: shift-left-image
+        type: string
+        default: quay.io/rhoai/rhoai-task-toolset@sha256:ce6920aef283149f5539ddca4ebe79615c1f11b2450f079f2fb07244112c9fa0
       - name: hcp-timeout
         type: string
         default: 1h
@@ -627,6 +630,129 @@ spec:
                   --junit-output "$REPORT_DIR/junit.xml" \
                   --timeout 5m \
                   --output json > "$REPORT_DIR/results.json"
+      - name: shift-left
+        timeout: 8m
+        runAfter:
+        - core-tck
+        when:
+        - input: $(tasks.prepare.results.run-l3)
+          operator: in
+          values:
+          - 'true'
+        - input: $(params.shift-left-image)
+          operator: notin
+          values:
+          - ''
+        params:
+        - name: credentials-secret
+          value: $(tasks.provision-hcp.results.secretRef)
+        - name: shift-left-image
+          value: $(params.shift-left-image)
+        workspaces:
+        - name: test-reports
+          workspace: source
+          subPath: reports
+        taskSpec:
+          params:
+          - name: credentials-secret
+          - name: shift-left-image
+          volumes:
+          - name: hcp-credentials
+            secret:
+              secretName: $(params.credentials-secret)
+          workspaces:
+          - name: test-reports
+          steps:
+          - name: run-shift-left
+            image: $(params.shift-left-image)
+            volumeMounts:
+            - name: hcp-credentials
+              mountPath: /hcp
+              readOnly: true
+            env:
+            - name: KUBECONFIG
+              value: /hcp/kubeconfig
+            - name: ARTIFACT_DIR
+              value: $(workspaces.test-reports.path)/shift-left
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+              mkdir -p "$ARTIFACT_DIR"
+              forward_pid=
+              fixture_created=false
+              fixture=shift-left-model-registry
+              write_report() {
+                local result=$?
+                local failures=0
+                local failure=''
+                if [[ -n "$forward_pid" ]]; then
+                  kill "$forward_pid" 2>/dev/null || true
+                  wait "$forward_pid" 2>/dev/null || true
+                fi
+                if [[ "$fixture_created" == true ]]; then
+                  oc -n "$registry_namespace" delete modelregistry "$fixture" --wait=true --timeout=90s || result=1
+                  oc -n "$registry_namespace" delete pvc "$fixture-postgres-storage" --ignore-not-found --wait=true --timeout=60s || result=1
+                fi
+                if (( result != 0 )); then
+                  failures=1
+                  failure='<failure message="Model Registry create/read or fixture cleanup failed; see the task log."/>'
+                  if [[ -s "$ARTIFACT_DIR/port-forward.log" ]]; then
+                    cat "$ARTIFACT_DIR/port-forward.log"
+                  fi
+                fi
+                printf '<testsuite name="model-registry-functional" tests="1" failures="%s"><testcase name="create-and-read-registered-model">%s</testcase></testsuite>\n' \
+                  "$failures" "$failure" > "$ARTIFACT_DIR/junit.xml"
+                exit "$result"
+              }
+              trap write_report EXIT
+              command -v oc curl jq >/dev/null
+              test -s "$KUBECONFIG"
+              registry_namespace=$(oc --request-timeout=10s get aihubs.components.platform.opendatahub.io/default-aihub \
+                -o jsonpath='{.spec.instancesNamespace}')
+              test -n "$registry_namespace"
+              test -z "$(oc -n "$registry_namespace" get pvc "$fixture-postgres-storage" --ignore-not-found -o name)"
+              oc -n "$registry_namespace" create -f - <<EOF
+              apiVersion: modelregistry.opendatahub.io/v1beta1
+              kind: ModelRegistry
+              metadata:
+                name: $fixture
+              spec:
+                postgres:
+                  generateDeployment: true
+                rest:
+                  port: 8080
+                grpc:
+                  port: 9090
+              EOF
+              fixture_created=true
+              deadline=$((SECONDS + 90))
+              until [[ -n $(oc --request-timeout=8s -n "$registry_namespace" get deployment "$fixture" --ignore-not-found -o name) ]]; do
+                if (( SECONDS >= deadline )); then
+                  echo "Timed out waiting for the test registry Deployment." >&2
+                  exit 1
+                fi
+                sleep 3
+              done
+              oc -n "$registry_namespace" rollout status "deployment/$fixture" --timeout=3m
+              oc -n "$registry_namespace" port-forward --address 127.0.0.1 "deployment/$fixture" :8080 \
+                > "$ARTIFACT_DIR/port-forward.log" 2>&1 &
+              forward_pid=$!
+              port=
+              for attempt in {1..20}; do
+                kill -0 "$forward_pid"
+                port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 8080$/\1/p' \
+                  "$ARTIFACT_DIR/port-forward.log")
+                [[ -z "$port" ]] || break
+                sleep 1
+              done
+              test -n "$port"
+              endpoint="http://127.0.0.1:$port/api/model_registry/v1alpha3/registered_models"
+              model_id=$(curl --fail --silent --show-error --max-time 30 \
+                -H 'Content-Type: application/json' -d '{"name":"l3-shift-left-model"}' "$endpoint" |
+                jq -er '.id | strings | select(length > 0)')
+              curl --fail --silent --show-error --max-time 30 "$endpoint/$model_id" |
+                jq -e --arg id "$model_id" '.id == $id and .name == "l3-shift-left-model"' >/dev/null
+              echo "Created and read registered model $model_id."
     finally:
       - name: collect-reclaim-and-report
         when:
@@ -664,7 +790,7 @@ spec:
           - name: core-tck-status
             value: $(tasks.core-tck.status)
           - name: shift-left-status
-            value: "None"
+            value: $(tasks.shift-left.status)
         workspaces:
           - name: test-reports
             workspace: source
@@ -819,6 +945,10 @@ spec:
                 report="$(workspaces.test-reports.path)/core-tck/junit.xml"
                 if [[ -f "$report" && ! -L "$report" ]] && (( $(wc -c < "$report") <= 1048576 )); then
                   cp -- "$report" "$DIAGNOSTICS_DIR/module-tck.xml"
+                fi
+                report="$(workspaces.test-reports.path)/shift-left/junit.xml"
+                if [[ -f "$report" && ! -L "$report" ]] && (( $(wc -c < "$report") <= 1048576 )); then
+                  cp -- "$report" "$DIAGNOSTICS_DIR/shift-left.xml"
                 fi
                 if [[ -s "$(workspaces.test-reports.path)/core-tck/results.json" ]]; then
                   jq -c '
