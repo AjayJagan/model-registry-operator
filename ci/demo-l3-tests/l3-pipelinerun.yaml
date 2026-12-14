@@ -175,14 +175,6 @@ spec:
                        | ltrimstr("refs/heads/")) == $branch
                 ' <<< "$metadata" >/dev/null; then
                   echo "Skipping Snapshot outside the demo operator pull request scope."
-                  jq -c --arg component "$COMPONENT" --arg branch "$TARGET_BRANCH" '
-                    {expected: {application: "boring-builds-demo", component: $component,
-                                event: ["pull_request", "test-all-comment"], targetBranch: $branch},
-                     actual: {application: .spec.application,
-                              component: .metadata.labels["appstudio.openshift.io/component"],
-                              event: .metadata.labels["pac.test.appstudio.openshift.io/event-type"],
-                              targetBranch: .metadata.annotations["build.appstudio.redhat.com/target_branch"]}}
-                  ' <<< "$metadata"
                   exit 0
                 fi
                 jq -jer '.metadata.labels["pac.test.appstudio.openshift.io/pull-request"] | select(test("^[1-9][0-9]*$"))' \
@@ -669,6 +661,10 @@ spec:
             value: $(tasks.deploy-module.status)
           - name: module-namespace
             value: $(params.module-namespace)
+          - name: core-tck-status
+            value: $(tasks.core-tck.status)
+          - name: shift-left-status
+            value: $(tasks.shift-left.status)
         workspaces:
           - name: test-reports
             workspace: source
@@ -703,6 +699,8 @@ spec:
               type: string
             - name: module-namespace
               type: string
+            - name: core-tck-status
+            - name: shift-left-status
           workspaces:
             - name: test-reports
               readOnly: true
@@ -714,6 +712,7 @@ spec:
                 optional: true
           steps:
             - name: capture-aihub-rollout
+              timeout: 4m
               image: quay.io/konflux-ci/konflux-test:stable@sha256:09328e5f47da168ffe951ec9c4242cd6761e61e0a235df1bba3f5158e757446d
               onError: continue
               volumeMounts:
@@ -721,8 +720,8 @@ spec:
                   mountPath: /hcp
                   readOnly: true
               env:
-                - name: DEPLOY_STATUS
-                  value: $(params.deploy-status)
+                - name: PIPELINE_STATUS
+                  value: $(params.pipeline-status)
                 - name: MODULE_NAMESPACE
                   value: $(params.module-namespace)
                 - name: KUBECONFIG
@@ -730,12 +729,21 @@ spec:
               script: |
                 #!/usr/bin/env bash
                 set -euo pipefail
-                [[ "$DEPLOY_STATUS" == Failed ]] || exit 0
+                [[ "$PIPELINE_STATUS" == Failed ]] || exit 0
                 test -s "$KUBECONFIG"
                 target=aihub-controller-manager
                 label="control-plane=$target"
                 guest() { oc --request-timeout=8s -n "$MODULE_NAMESPACE" "$@"; }
 
+                if ! guest get deploy "$target" --ignore-not-found -o name | grep -q .; then
+                  echo "Module Deployment $target is absent or unavailable."
+                fi
+                echo "AIHub status"
+                oc --request-timeout=8s get aihubs.components.platform.opendatahub.io default-aihub -o json |
+                  jq '{name:.metadata.name,phase:.status.phase,conditions:.status.conditions}' || true
+                echo "Model Registry operand status"
+                guest get modelregistries.modelregistry.opendatahub.io -o json |
+                  jq '[.items[]|{name:.metadata.name,owners:[.metadata.ownerReferences[]?|{kind,name}],phase:.status.phase,conditions:.status.conditions}] | .[:10]' || true
                 echo "Deployment conditions"
                 guest get deploy "$target" -o json |
                   jq '{generation:.metadata.generation,observedGeneration:.status.observedGeneration,replicas:.status.replicas,availableReplicas:.status.availableReplicas,containers:[.spec.template.spec.containers[]?|{name,image}],imagePullSecrets:[.spec.template.spec.imagePullSecrets[]?.name],conditions:.status.conditions}' || true
@@ -770,6 +778,12 @@ spec:
                   value: $(params.pipeline-status)
                 - name: DIAGNOSTICS_DIR
                   value: $(workspaces.diagnostics.path)
+                - name: DEPLOY_STATUS
+                  value: $(params.deploy-status)
+                - name: CORE_TCK_STATUS
+                  value: $(params.core-tck-status)
+                - name: SHIFT_LEFT_STATUS
+                  value: $(params.shift-left-status)
               volumeMounts:
                 - name: hcp-credentials
                   mountPath: /hcp
@@ -778,6 +792,8 @@ spec:
                 #!/usr/bin/env bash
                 set -euo pipefail
                 [[ "$PIPELINE_STATUS" == Failed ]] || exit 0
+                printf 'L3 failed (deploy=%s, core TCK=%s, shift-left=%s)\n' \
+                  "$DEPLOY_STATUS" "$CORE_TCK_STATUS" "$SHIFT_LEFT_STATUS"
                 if [[ ! -s "$KUBECONFIG" ]]; then
                   echo "HCP credentials unavailable; see the failing task logs."
                   exit 0
